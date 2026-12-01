@@ -1,0 +1,240 @@
+//! The staff, notes and clefs, drawn by code in staff units (a staff is 100 units high, y up from its bottom).
+
+use macroquad::prelude::*;
+
+use crate::game::{CLEF_SPAN, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
+use crate::ui::*;
+
+pub const LINES: [f32; 5] = [35.0, 42.0, 49.0, 56.0, 63.0];
+const CLEF_W: f32 = 40.0;
+const GREY_NOTE: Color = Color::new(0.5, 0.5, 0.5, 1.0);
+// Darker than ACCENT so that the end notes show on the pale paper.
+const AMBER_EDGE: Color = Color::new(0.7, 0.42, 0.0, 1.0);
+/// Noto Music clef glyphs: size (em) and baseline, in units. The G curl wraps the 2nd line, the F dots frame the 4th.
+const CLEF_EM: f32 = 29.0;
+const CLEF_X: f32 = 7.0;
+const G_BASELINE: f32 = LINES[1];
+const F_BASELINE: f32 = LINES[3] - 18.4;
+
+/// Vertical centre of the head of step `k` (6 = bottom line).
+pub fn head_y(k: f32) -> f32 {
+    14.0 + 3.5 * k
+}
+
+pub fn stem_down(k: f32) -> bool {
+    k >= 10.0
+}
+
+/// Heights of the ledger lines of step `k`.
+pub fn ledgers(k: f32) -> Vec<f32> {
+    let h = head_y(k);
+    let mut out = Vec::new();
+    if h < LINES[0] {
+        out.extend((0..).map(|i| 28.0 - 7.0 * i as f32).take_while(|&p| p > h - 3.5));
+    } else if h > LINES[4] {
+        out.extend((0..).map(|i| 70.0 + 7.0 * i as f32).take_while(|&p| p < h + 1.5));
+    }
+    out
+}
+
+/// Pixel mapping of one staff zone.
+struct Staff {
+    x0: f32,
+    bottom: f32,
+    ratio: f32,
+}
+
+impl Staff {
+    fn x(&self, x: f32) -> f32 {
+        self.x0 + x * self.ratio
+    }
+
+    fn y(&self, y: f32) -> f32 {
+        self.bottom - y * self.ratio
+    }
+
+    /// Thin line, at least one pixel thick.
+    fn line(&self, (x1, y1): (f32, f32), (x2, y2): (f32, f32), t: f32, color: Color) {
+        draw_line(self.x(x1), self.y(y1), self.x(x2), self.y(y2), (t * self.ratio).max(1.0), color);
+    }
+
+    fn glyph(&self, f: &Font, s: &str, x: f32, y: f32, color: Color) {
+        text_baseline(f, s, self.x(x), self.y(y), CLEF_EM * self.ratio, color);
+    }
+}
+
+fn staff_lines(s: &Staff, staves: usize, x1: f32, x2: f32) {
+    for st in 0..staves {
+        for l in LINES {
+            s.line((x1, 100.0 * st as f32 + l), (x2, 100.0 * st as f32 + l), 0.9, STAFF_LINE);
+        }
+    }
+}
+
+fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32) {
+    let color = if n.bad { WRONG } else { INK };
+    let (hy, down) = (base + head_y(k), stem_down(k));
+    if n.flash > 0.0 {
+        let c = RIGHT_HALO;
+        draw_circle(s.x(n.x + 5.5), s.y(hy), 13.0 * s.ratio, Color::new(c.r, c.g, c.b, c.a * n.flash));
+    }
+    for p in ledgers(k) {
+        s.line((n.x - 3.0, base + p), (n.x + 14.0, base + p), 0.9, INK);
+    }
+    draw_ellipse(s.x(n.x + 5.5), s.y(hy), 5.5 * s.ratio, 4.0 * s.ratio, -20.0, color);
+    if down {
+        s.line((n.x + 0.5, hy), (n.x + 0.5, hy - 25.0), 1.0, color);
+    } else {
+        s.line((n.x + 10.5, hy), (n.x + 10.5, hy + 25.0), 1.0, color);
+    }
+    if n.bad {
+        let name = SOLFEGE[note_name(n.n)];
+        let fs = 8.0 * s.ratio;
+        let cx = s.x(n.x + 5.5) - text_width(&f.bold, name, fs) / 2.0;
+        text(&f.bold, name, cx, s.y(hy + if down { 13.0 } else { -13.0 }), fs, WRONG);
+    }
+}
+
+/// The staff zone: paper, staff lines, notes, the clef that hides them on the left, then the start bar.
+/// `band` is the paper; the staff (100 units, or 200 for G+F) is centred in it.
+pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32) {
+    let both = g.settings.clef == 2;
+    let staves = if both { 2 } else { 1 };
+    let s = zone_staff(band, staves, ratio);
+    draw_rectangle(band.x, band.y, band.w, band.h, PAPER);
+    staff_lines(&s, staves, 0.0, band.w / ratio);
+    for st in 0..staves {
+        let b = 100.0 * st as f32;
+        s.line((START_X, b + LINES[0]), (START_X, b + LINES[4]), 1.2, BAR);
+    }
+    for n in notes {
+        let (k, staff) = placement(g.settings.clef, n.n);
+        let base = 100.0 * staff as f32;
+        if n.current {
+            draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, CURRENT);
+        }
+        draw_note(&s, f, n, k, base);
+    }
+    // Notes scroll in from beyond the right edge and pass under the clef.
+    draw_rectangle(band.right(), band.y, screen_width() - band.right(), band.h, BG);
+    draw_rectangle(band.x, band.y, CLEF_W * ratio, band.h, PAPER);
+    staff_lines(&s, staves, 0.0, CLEF_W);
+    draw_clef(&s, f, g.settings.clef);
+}
+
+fn draw_clef(s: &Staff, f: &Fonts, clef: usize) {
+    let (gc, fc) = ("\u{1D11E}", "\u{1D122}");
+    match clef {
+        0 => s.glyph(&f.music, gc, CLEF_X, G_BASELINE, INK),
+        1 => s.glyph(&f.music, fc, CLEF_X, F_BASELINE, INK),
+        _ => {
+            s.glyph(&f.music, gc, CLEF_X, 100.0 + G_BASELINE, INK);
+            s.glyph(&f.music, fc, CLEF_X, F_BASELINE, INK);
+        }
+    }
+}
+
+/// Natural note nearest to height `y`, in staff units from the bottom of the band, within the clef's span.
+pub fn note_at(clef: usize, y: f32) -> u8 {
+    let clef = clef.min(2);
+    let n = match clef {
+        2 if y >= 100.0 => (((y - 114.0) / 3.5).round() as i32 + 12).max(16),
+        2 => (((y - 14.0) / 3.5).round() as i32).min(15),
+        0 => ((y - 14.0) / 3.5).round() as i32 + 12,
+        _ => ((y - 14.0) / 3.5).round() as i32,
+    };
+    let (low, high) = CLEF_SPAN[clef];
+    n.clamp(low.into(), high.into()) as u8
+}
+
+/// The staves are centred in the band, as in `draw_zone`.
+fn zone_staff(band: Rect, staves: usize, ratio: f32) -> Staff {
+    Staff { x0: band.x, bottom: band.y + (band.h + 100.0 * staves as f32 * ratio) / 2.0, ratio }
+}
+
+fn staves_of(clef: usize) -> usize {
+    if clef == 2 { 2 } else { 1 }
+}
+
+/// The note of the ambitus at pixel height `y`.
+pub fn note_at_px(band: Rect, clef: usize, ratio: f32, y: f32) -> u8 {
+    note_at(clef, (zone_staff(band, staves_of(clef), ratio).bottom - y) / ratio)
+}
+
+/// Notes are spread evenly between the clef and the right edge, so the whole range always fills the band.
+fn ambitus_x(band: Rect, ratio: f32, i: usize, count: usize) -> f32 {
+    let (a, b) = (band.x + 70.0 * ratio, band.right() - 30.0 * ratio);
+    a + (b - a) * i as f32 / count.saturating_sub(1).max(1) as f32
+}
+
+fn head_px(s: &Staff, clef: usize, n: u8) -> f32 {
+    let (k, staff) = placement(clef, n);
+    s.y(100.0 * staff as f32 + head_y(k))
+}
+
+/// Centre of the head of the lowest or the highest note of the ambitus.
+pub fn ambitus_head(band: Rect, s: &Settings, ratio: f32, high: bool) -> Vec2 {
+    let st = zone_staff(band, staves_of(s.clef), ratio);
+    let count = usize::from(s.high.saturating_sub(s.low)) + 1;
+    let (n, i) = if high { (s.high, count - 1) } else { (s.low, 0) };
+    vec2(ambitus_x(band, ratio, i, count), head_px(&st, s.clef, n))
+}
+
+/// Every note from `low` to `high` as a rising scale on the clef's staff, the two ends in amber.
+pub fn draw_ambitus(f: &Fonts, band: Rect, s: &Settings, ratio: f32) {
+    let staves = staves_of(s.clef);
+    let st = zone_staff(band, staves, ratio);
+    draw_rectangle(band.x, band.y, band.w, band.h, PAPER);
+    staff_lines(&st, staves, 0.0, band.w / ratio);
+    draw_clef(&st, f, s.clef);
+    let count = usize::from(s.high.saturating_sub(s.low)) + 1;
+    let (first, last) = (ambitus_x(band, ratio, 0, count), ambitus_x(band, ratio, count - 1, count));
+    let (top, bottom) = (head_px(&st, s.clef, s.high), head_px(&st, s.clef, s.low));
+    let pad = 12.0 * ratio;
+    draw_rectangle(first - pad, top - pad, last - first + 2.0 * pad, bottom - top + 2.0 * pad, CURRENT);
+    for (i, n) in (s.low..=s.high).enumerate() {
+        let (x, y) = (ambitus_x(band, ratio, i, count), head_px(&st, s.clef, n));
+        let (k, staff) = placement(s.clef, n);
+        for p in ledgers(k) {
+            let ly = st.y(100.0 * staff as f32 + p);
+            draw_line(x - 9.0 * ratio, ly, x + 9.0 * ratio, ly, (0.9 * ratio).max(1.0), INK);
+        }
+        if n == s.low || n == s.high {
+            draw_ellipse(x, y, 6.5 * ratio, 4.8 * ratio, -20.0, ACCENT);
+            draw_ellipse_lines(x, y, 6.5 * ratio, 4.8 * ratio, -20.0, (1.5 * ratio).max(1.5), AMBER_EDGE);
+        } else {
+            draw_ellipse(x, y, 5.5 * ratio, 4.0 * ratio, -20.0, GREY_NOTE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ledgers_follow_original_rule() {
+        assert_eq!(ledgers(4.0), vec![28.0]);
+        assert_eq!(ledgers(2.0), vec![28.0, 21.0]);
+        assert!(ledgers(5.0).is_empty() && ledgers(6.0).is_empty() && ledgers(15.0).is_empty());
+        assert_eq!(ledgers(16.0), vec![70.0]);
+        assert_eq!(ledgers(20.0), vec![70.0, 77.0, 84.0]);
+    }
+
+    #[test]
+    fn stems_flip_at_middle_line() {
+        assert_eq!(head_y(10.0), 49.0);
+        assert!(!stem_down(9.0) && stem_down(10.0));
+    }
+
+    #[test]
+    fn note_at_snaps_and_clamps() {
+        assert_eq!(note_at(0, 35.0), 18);      // bottom line in G = E
+        assert_eq!(note_at(0, 37.0), 19);
+        assert_eq!(note_at(1, 35.0), 6);       // bottom line in F = G
+        assert_eq!(note_at(2, 135.0), 18);     // upper staff
+        assert_eq!(note_at(2, 49.0), 10);      // middle line of the lower staff
+        assert_eq!(note_at(0, 0.0), 12);
+        assert_eq!(note_at(0, 500.0), 32);
+    }
+}

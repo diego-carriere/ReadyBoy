@@ -1,0 +1,370 @@
+//! Theme, fonts, text and widgets.
+
+use std::cell::Cell;
+
+use macroquad::prelude::*;
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+}
+
+pub const BG: Color = rgb(0x15, 0x17, 0x1c);
+pub const SURFACE: Color = rgb(0x1c, 0x1f, 0x26);
+pub const BUTTON: Color = rgb(0x26, 0x2a, 0x33);
+pub const BUTTON_DOWN: Color = rgb(0x34, 0x39, 0x46);
+pub const TEXT: Color = rgb(0xee, 0xf0, 0xf4);
+pub const TEXT_DIM: Color = rgb(0x9a, 0xa1, 0xb0);
+pub const ACCENT: Color = rgb(0xff, 0xbe, 0x46);
+pub const PAPER: Color = rgb(0xfb, 0xf8, 0xf1);
+pub const INK: Color = rgb(0x14, 0x14, 0x14);
+pub const STAFF_LINE: Color = rgb(0x2a, 0x2a, 0x2a);
+pub const BAR: Color = rgb(0xb9, 0xb2, 0xa3);
+// Darkened from #d33a3a: that was 4.46:1 on PAPER, AA text needs 4.5.
+pub const WRONG: Color = rgb(0xd1, 0x38, 0x38);
+pub const RIGHT_HALO: Color = Color::new(46.0 / 255.0, 157.0 / 255.0, 91.0 / 255.0, 0.35);
+pub const CURRENT: Color = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, 0.2);
+pub const DIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
+const ACCENT_DOWN: Color = Color::new(ACCENT.r * 0.8, ACCENT.g * 0.8, ACCENT.b * 0.8, 1.0);
+const BUTTON_HOVER: Color = Color::new((BUTTON.r + BUTTON_DOWN.r) / 2.0, (BUTTON.g + BUTTON_DOWN.g) / 2.0, (BUTTON.b + BUTTON_DOWN.b) / 2.0, 1.0);
+
+pub const MIN_TEXT_PX: f32 = 12.0;
+
+pub struct Fonts {
+    pub regular: Font,
+    pub bold: Font,
+    pub music: Font,
+}
+
+/// Interface scale: 1.0 is the size of the mock-ups (1280x720).
+pub fn unit(w: f32, h: f32) -> f32 {
+    (w / 1280.0).min(h / 720.0)
+}
+
+/// Mouse snapshot handed to widgets; `Mouse::NONE` makes a widget inert (it sits under a popup).
+#[derive(Clone, Copy)]
+pub struct Mouse {
+    pub pos: Vec2,
+    pub down: bool,
+    pub released: bool,
+    /// Where the left button was last pressed.
+    pub press: Vec2,
+    /// The left button went down during this frame.
+    pub pressed: bool,
+}
+
+thread_local! {
+    pub static PRESS: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
+}
+
+impl Mouse {
+    pub const NONE: Mouse = Mouse { pos: Vec2::new(-1.0e9, -1.0e9), down: false, released: false, press: Vec2::new(-1.0e9, -1.0e9), pressed: false };
+
+    pub fn now() -> Mouse {
+        Mouse {
+            pos: mouse_position().into(),
+            down: is_mouse_button_down(MouseButton::Left),
+            released: is_mouse_button_released(MouseButton::Left),
+            press: PRESS.get(),
+            pressed: is_mouse_button_pressed(MouseButton::Left),
+        }
+    }
+
+    /// Android buttons fire when the finger is lifted over them, if it went down on them too.
+    pub fn clicked(&self, r: Rect) -> bool {
+        self.released && r.contains(self.pos) && r.contains(self.press)
+    }
+}
+
+/// Glyph caches are rasterised per integer size: round up to a multiple of 8 and scale down to `fs`.
+pub fn font_px(fs: f32) -> (u16, f32) {
+    let fs = fs.max(MIN_TEXT_PX);
+    let size = ((fs / 8.0).ceil() * 8.0).clamp(8.0, u16::MAX as f32);
+    (size as u16, fs / size)
+}
+
+/// Draws `s` with its left edge at `x` and its baseline at `y`.
+pub fn text_baseline(font: &Font, s: &str, x: f32, y: f32, fs: f32, color: Color) {
+    let (font_size, font_scale) = font_px(fs);
+    draw_text_ex(s, x, y, TextParams { font: Some(font), font_size, font_scale, color, ..Default::default() });
+}
+
+/// Draws `s` with its left edge at `x`, vertically centred on `y`.
+pub fn text(font: &Font, s: &str, x: f32, y: f32, fs: f32, color: Color) {
+    text_baseline(font, s, x, y + 0.36 * fs.max(MIN_TEXT_PX), fs, color);
+}
+
+pub fn text_width(font: &Font, s: &str, fs: f32) -> f32 {
+    let (size, scale) = font_px(fs);
+    measure_text(s, Some(font), size, scale).width
+}
+
+/// Draws `s` with its right edge at `right`, vertically centred on `y`.
+pub fn text_right(font: &Font, s: &str, right: f32, y: f32, fs: f32, color: Color) {
+    text(font, s, right - text_width(font, s, fs), y, fs, color);
+}
+
+pub fn centered(font: &Font, s: &str, r: Rect, fs: f32, color: Color) {
+    text(font, s, r.x + (r.w - text_width(font, s, fs)) / 2.0, r.y + r.h / 2.0, fs, color);
+}
+
+fn draw_button(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32, accent: bool) -> bool {
+    let hover = r.contains(m.pos);
+    let color = match (accent, hover && m.down, hover) {
+        (true, true, _) => ACCENT_DOWN,
+        (true, _, _) => ACCENT,
+        (false, true, _) => BUTTON_DOWN,
+        (false, _, true) => BUTTON_HOVER,
+        _ => BUTTON,
+    };
+    draw_rectangle(r.x, r.y, r.w, r.h, color);
+    if !label.is_empty() {
+        centered(&f.bold, label, r, fs, if accent { BG } else { TEXT });
+    }
+    m.clicked(r)
+}
+
+/// The main action of a screen or dialog.
+pub fn button_accent(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32) -> bool {
+    draw_button(f, m, r, label, fs, true)
+}
+
+/// A button with its keyboard shortcut written small under the label.
+pub fn button_hint(f: &Fonts, m: Mouse, r: Rect, label: &str, hint: &str, fs: f32, accent: bool) -> bool {
+    let clicked = draw_button(f, m, r, "", fs, accent);
+    centered(&f.bold, label, Rect::new(r.x, r.y, r.w, r.h * 0.62), fs, if accent { BG } else { TEXT });
+    centered(&f.regular, hint, Rect::new(r.x, r.y + r.h * 0.5, r.w, r.h * 0.38), fs * 0.62, if accent { BG } else { TEXT_DIM });
+    clicked
+}
+
+pub const NOTE_KEYS: [KeyCode; 7] = [KeyCode::S, KeyCode::D, KeyCode::F, KeyCode::G, KeyCode::H, KeyCode::J, KeyCode::K];
+pub const KEY_LABELS: [&str; 7] = ["S", "D", "F", "G", "H", "J", "K"];
+
+/// Enter or the keypad's Enter.
+pub fn enter_pressed() -> bool {
+    is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)
+}
+
+/// A score, or a dash when there is none.
+pub fn score_or_dash(v: Option<i32>) -> String {
+    v.map_or("–".into(), |v| v.to_string())
+}
+
+/// Note buttons answer as soon as they are pressed, not on release.
+pub fn pressed(m: Mouse, r: Rect) -> bool {
+    m.pressed && r.contains(m.pos)
+}
+
+/// A note button with its key letter in the top-left corner; `lit` shows a held key.
+pub fn note_button(f: &Fonts, m: Mouse, r: Rect, name: &str, key: &str, lit: bool, fs: f32) -> bool {
+    let hover = r.contains(m.pos);
+    let color = if lit || (hover && m.down) { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON };
+    draw_rectangle(r.x, r.y, r.w, r.h, color);
+    centered(&f.bold, name, r, fs, TEXT);
+    let ks = fs * 0.45;
+    text(&f.regular, key, r.x + ks * 0.5, r.y + ks * 0.9, ks, TEXT_DIM);
+    pressed(m, r)
+}
+
+pub fn checkbox(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &mut bool, fs: f32) {
+    let s = fs * 1.2;
+    let b = Rect::new(r.x, r.y + (r.h - s) / 2.0, s, s);
+    draw_rectangle(b.x, b.y, b.w, b.h, BUTTON);
+    draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, TEXT_DIM);
+    if *value {
+        draw_line(b.x + s * 0.2, b.y + s * 0.5, b.x + s * 0.42, b.y + s * 0.75, s * 0.15, ACCENT);
+        draw_line(b.x + s * 0.42, b.y + s * 0.75, b.x + s * 0.82, b.y + s * 0.22, s * 0.15, ACCENT);
+    }
+    text(&f.regular, label, b.x + s * 1.5, r.y + r.h / 2.0, fs, TEXT);
+    if m.clicked(r) {
+        *value = !*value;
+    }
+}
+
+/// Index of the step nearest to `x` on a track with `steps` evenly spaced steps (0 left, `steps - 1` right).
+pub fn slider_pick(track: Rect, steps: usize, x: f32) -> usize {
+    let last = steps.saturating_sub(1);
+    (((x - track.x) / track.w * last as f32).round().max(0.0) as usize).min(last)
+}
+
+/// Segment of `r` split into `n` equal parts that contains `p`.
+pub fn segment_at(r: Rect, n: usize, p: Vec2) -> Option<usize> {
+    r.contains(p).then(|| (((p.x - r.x) / r.w * n as f32) as usize).min(n - 1))
+}
+
+/// Label and value above a thin track with a knob, end labels below. Follows the mouse while the button is
+/// down and the press started on the track.
+#[allow(clippy::too_many_arguments)]
+pub fn slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, ends: (&str, &str), steps: usize, index: &mut usize, u: f32) {
+    let (fs, small, knob) = (18.0 * u, 14.0 * u, 10.0 * u);
+    let cy = (r.y + fs * 1.2 + r.y + r.h - small * 1.2) / 2.0;
+    let track = Rect::new(r.x + knob, cy - 3.0 * u, r.w - 2.0 * knob, 6.0 * u);
+    let grab = Rect::new(r.x, cy - 14.0 * u, r.w, 28.0 * u);
+    if m.down && grab.contains(m.press) {
+        *index = slider_pick(track, steps, m.pos.x);
+    }
+    let frac = if steps > 1 { (*index).min(steps - 1) as f32 / (steps - 1) as f32 } else { 0.0 };
+    let kx = track.x + track.w * frac;
+    text(&f.regular, label, r.x, r.y + fs * 0.6, fs, TEXT);
+    text_right(&f.bold, value, r.right(), r.y + fs * 0.6, fs, ACCENT);
+    draw_rectangle(track.x, track.y, track.w, track.h, BUTTON);
+    draw_rectangle(track.x, track.y, kx - track.x, track.h, ACCENT);
+    draw_circle(kx, cy, knob, TEXT);
+    let ey = r.y + r.h - small * 0.6;
+    text(&f.regular, ends.0, r.x, ey, small, TEXT_DIM);
+    text_right(&f.regular, ends.1, r.right(), ey, small, TEXT_DIM);
+}
+
+/// `r` split into `n` equal cells side by side, each inset by `gap / 2` on both sides.
+pub fn cells(r: Rect, n: usize, gap: f32) -> impl Iterator<Item = Rect> {
+    let w = r.w / n as f32;
+    (0..n).map(move |i| Rect::new(r.x + i as f32 * w + gap / 2.0, r.y, w - gap, r.h))
+}
+
+/// Equal buttons side by side, the selected one in amber. Each item is (Noto Music glyph, label).
+pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected: &mut usize, u: f32) {
+    let n = items.len();
+    if m.released && let Some(i) = segment_at(r, n, m.pos) && segment_at(r, n, m.press) == Some(i) {
+        *selected = i;
+    }
+    for (i, (s, (glyph, label))) in cells(r, n, 4.0 * u).zip(items).enumerate() {
+        let on = i == *selected;
+        draw_rectangle(s.x, s.y, s.w, s.h, if on { ACCENT } else if s.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
+        let fg = if on { BG } else { TEXT };
+        let gs = s.h * 0.38;
+        text_baseline(&f.music, glyph, s.x + (s.w - text_width(&f.music, glyph, gs)) / 2.0, s.y + s.h * 0.56, gs, fg);
+        centered(&f.bold, label, Rect::new(s.x, s.y + s.h * 0.66, s.w, s.h * 0.3), 16.0 * u, fg);
+    }
+}
+
+/// `Some(true)` on OK, `Some(false)` on cancel: Escape (Android's back key) or, when `outside_cancels`,
+/// a click outside the dialog.
+pub fn dialog_result(m: Mouse, ok: Rect, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
+    if m.clicked(ok) {
+        Some(true)
+    } else if escape || (outside_cancels && m.released && !frame.contains(m.pos) && !frame.contains(m.press)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Dims the screen and draws a box of at most `bw` x `bh` centred on it, `pad` away from the window edges.
+pub fn modal_box(bw: f32, bh: f32, pad: f32) -> Rect {
+    let (w, h) = (screen_width(), screen_height());
+    draw_rectangle(0.0, 0.0, w, h, DIM);
+    let bw = bw.min(w - 2.0 * pad);
+    let b = Rect::new((w - bw) / 2.0, (h - bh) / 2.0, bw, bh);
+    draw_rectangle(b.x, b.y, b.w, b.h, SURFACE);
+    draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, BUTTON_DOWN);
+    b
+}
+
+/// Modal dialog: dimmed screen, box, title and an OK button. Returns the area left for the content and
+/// the outcome (see `dialog_result`).
+pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32, outside_cancels: bool) -> (Rect, Option<bool>) {
+    let pad = 24.0 * u;
+    let title_h = fs * 2.6;
+    let btn = vec2(140.0 * u, 52.0 * u);
+    let b = modal_box(520.0 * u, title_h + content_h + btn.y + 2.0 * pad, pad);
+    text(&f.bold, title, b.x + pad, b.y + title_h / 2.0, fs * 1.2, TEXT);
+    draw_line(b.x, b.y + title_h, b.x + b.w, b.y + title_h, 1.0, BUTTON_DOWN);
+    let ok = Rect::new(b.x + b.w - pad - btn.x, b.y + b.h - pad - btn.y, btn.x, btn.y);
+    button_accent(f, m, ok, "OK", fs);
+    let result = dialog_result(m, ok, b, is_key_pressed(KeyCode::Escape), outside_cancels);
+    (Rect::new(b.x + pad, b.y + title_h + pad / 2.0, b.w - 2.0 * pad, content_h), result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_sizes_are_quantized() {
+        let mut sizes = std::collections::BTreeSet::new();
+        for i in 8..=1600 {
+            let fs = i as f32 * 0.125;
+            let (s, k) = font_px(fs);
+            assert!(s % 8 == 0 && s >= 8);
+            assert!((s as f32 * k - fs.max(MIN_TEXT_PX)).abs() < 1e-3 && k <= 1.0);
+            if fs >= 10.0 { sizes.insert(s); }
+        }
+        assert!(sizes.len() <= 25);
+    }
+
+    #[test]
+    fn click_needs_press_inside() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let m = Mouse { pos: vec2(5.0, 5.0), down: false, released: true, press: vec2(50.0, 50.0), pressed: false };
+        assert!(!m.clicked(r));
+        assert!(Mouse { press: vec2(1.0, 1.0), ..m }.clicked(r));
+    }
+
+    #[test]
+    fn end_dialog_ignores_clicks_outside() {
+        let frame = Rect::new(100.0, 100.0, 200.0, 100.0);
+        let ok = Rect::new(250.0, 170.0, 40.0, 20.0);
+        let outside = Mouse { pos: vec2(10.0, 10.0), down: false, released: true, press: vec2(10.0, 10.0), pressed: false };
+        assert_eq!(dialog_result(outside, ok, frame, false, false), None);
+        assert_eq!(dialog_result(outside, ok, frame, false, true), Some(false));
+        assert_eq!(dialog_result(Mouse { pos: vec2(260.0, 180.0), press: vec2(260.0, 180.0), ..outside }, ok, frame, false, false), Some(true));
+        assert_eq!(dialog_result(Mouse::NONE, ok, frame, true, false), Some(false));
+        // A press inside that ends outside (a slider drag) is not a click outside.
+        assert_eq!(dialog_result(Mouse { press: vec2(150.0, 120.0), ..outside }, ok, frame, false, true), None);
+    }
+
+    #[test]
+    fn cells_are_inset_and_even() {
+        let c: Vec<Rect> = cells(Rect::new(10.0, 0.0, 300.0, 50.0), 3, 4.0).collect();
+        assert_eq!((c[0].x, c[0].w, c[2].x, c[2].right()), (12.0, 96.0, 212.0, 308.0));
+    }
+
+    #[test]
+    fn note_buttons_fire_on_press() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let m = Mouse { pos: vec2(5.0, 5.0), down: true, released: false, press: vec2(5.0, 5.0), pressed: true };
+        assert!(pressed(m, r));
+        assert!(!pressed(Mouse { pressed: false, released: true, ..m }, r));
+        assert!(!pressed(Mouse { pos: vec2(50.0, 5.0), ..m }, r));
+    }
+
+    /// WCAG 2 contrast ratio between two opaque colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let lum = |c: Color| {
+            let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn contrast_meets_aa() {
+        for (fg, bg, min) in [(TEXT, BG, 4.5), (TEXT_DIM, BG, 4.5), (TEXT, BUTTON, 4.5), (INK, PAPER, 4.5),
+                              (WRONG, PAPER, 4.5), (BG, ACCENT, 4.5), (STAFF_LINE, PAPER, 3.0), (ACCENT, BG, 3.0)] {
+            assert!(contrast(fg, bg) >= min, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
+        }
+        assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn tiny_text_stays_readable() {
+        let (s, k) = font_px(3.0);
+        assert!(s as f32 * k >= MIN_TEXT_PX - 1e-3);
+    }
+
+    #[test]
+    fn slider_pick_clamps() {
+        let t = Rect::new(100.0, 0.0, 200.0, 10.0);
+        assert_eq!(slider_pick(t, 7, 0.0), 0);
+        assert_eq!(slider_pick(t, 7, 1000.0), 6);
+        assert_eq!(slider_pick(t, 7, 200.0), 3);
+    }
+
+    #[test]
+    fn segment_at_splits_evenly() {
+        let r = Rect::new(0.0, 0.0, 300.0, 50.0);
+        assert_eq!(segment_at(r, 3, vec2(10.0, 10.0)), Some(0));
+        assert_eq!(segment_at(r, 3, vec2(299.0, 10.0)), Some(2));
+        assert_eq!(segment_at(r, 3, vec2(10.0, 60.0)), None);
+    }
+}

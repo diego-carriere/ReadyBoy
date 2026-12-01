@@ -1,14 +1,71 @@
-//! Game logic ported from the Android app (classes Chopin, Metronom and the rules of GLRenderer).
+//! Game logic: note queue and drawing, scrolling and scoring (from the Android app's Chopin, Metronom and GLRenderer, with adjustable settings).
 //! No drawing here: main.rs renders what this module computes.
 
 use std::collections::VecDeque;
 
 use macroquad::rand::gen_range;
 
-/// Lowest note per [clef][level]. Clefs: 0 G, 1 F, 2 G+F, 3 C3, 4 C4. Notes: 0 = A1, 16 = C4, 32 = E6.
-const BASES: [[u8; 5]; 5] = [[16, 23, 26, 12, 12], [10, 3, 14, 0, 0], [12, 8, 4, 0, 0], [10, 17, 20, 6, 6], [8, 15, 18, 4, 4]];
-/// How many consecutive notes each [clef][level] draws from.
-const RANGES: [[u8; 5]; 5] = [[7, 7, 7, 7, 21], [7, 7, 7, 7, 21], [8, 16, 24, 33, 33], [7, 7, 7, 7, 21], [7, 7, 7, 7, 21]];
+/// Lowest and highest note each clef can show. Clefs: 0 G, 1 F, 2 G+F. Notes: 0 = A1, 16 = C4, 32 = E6.
+pub const CLEF_SPAN: [(u8, u8); 3] = [(12, 32), (0, 20), (0, 32)];
+/// The five levels of each clef, as (lowest, highest) note.
+pub const PRESETS: [[(u8, u8); 5]; 3] = [
+    [(16, 22), (23, 29), (26, 32), (12, 18), (12, 32)],
+    [(10, 16), (3, 9), (14, 20), (0, 6), (0, 20)],
+    [(12, 19), (8, 23), (4, 27), (0, 32), (0, 32)],
+];
+/// Maximum scroll speeds; 240 is the normal one.
+pub const SPEEDS: [i32; 5] = [144, 192, 240, 300, 360];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Settings {
+    pub clef: usize,
+    pub low: u8,
+    pub high: u8,
+    /// Mean distance in steps between two consecutive notes, 1..=7.
+    pub interval: u8,
+    pub duration_ms: i32,
+    pub max_speed: i32,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240 }
+    }
+}
+
+impl Settings {
+    /// The notes of level `level` (0..=4, bounded) for the current clef.
+    pub fn with_preset(self, level: usize) -> Settings {
+        let (low, high) = PRESETS[self.clef.min(2)][level.min(4)];
+        Settings { low, high, ..self }
+    }
+
+    /// Switches clef, keeping the level when the notes are a preset and falling back to level 1 otherwise.
+    pub fn with_clef(self, clef: usize) -> Settings {
+        Settings { clef, ..self }.with_preset(self.preset().unwrap_or(0))
+    }
+
+    /// First level whose notes match exactly.
+    pub fn preset(&self) -> Option<usize> {
+        PRESETS[self.clef.min(2)].iter().position(|&p| p == (self.low, self.high))
+    }
+
+    pub fn clamped(self) -> Settings {
+        let clef = if self.clef > 2 { 0 } else { self.clef };
+        let (a, b) = CLEF_SPAN[clef];
+        let low = self.low.clamp(a, b - 1);
+        Settings {
+            clef,
+            low,
+            high: self.high.clamp(low + 1, b),
+            interval: self.interval.clamp(1, 7),
+            duration_ms: (self.duration_ms.clamp(30_000, 300_000) + 15_000) / 30_000 * 30_000,
+            max_speed: SPEEDS.iter().copied().min_by_key(|s| s.abs_diff(self.max_speed)).unwrap_or(SPEEDS[2]),
+        }
+    }
+}
+
+pub const SOLFEGE: [&str; 7] = ["Do", "Re", "Mi", "Fa", "Sol", "La", "Si"];
 
 /// Name of note `n`: 0 = Do … 6 = Si.
 pub fn note_name(n: u8) -> usize {
@@ -21,37 +78,47 @@ pub fn placement(clef: usize, n: u8) -> (f32, usize) {
     match clef {
         0 => (n - 12.0, 0),
         2 if n >= 16.0 => (n - 12.0, 1),
-        3 => (n - 6.0, 0),
-        4 => (n - 4.0, 0),
         _ => (n, 0),
     }
 }
 
 /// Queue of random notes (note, answered wrong) still on screen; `next()` walks it from `seek`.
 pub struct Notes {
-    clef: usize,
-    level: usize,
+    low: i32,
+    high: i32,
+    interval: i32,
+    last: Option<i32>,
     queue: VecDeque<(u8, bool)>,
     seek: usize,
-    drawn: u32,
 }
 
 impl Notes {
-    pub fn new(clef: usize, level: usize) -> Notes {
-        Notes { clef, level, queue: VecDeque::new(), seek: 0, drawn: 0 }
+    pub fn new(s: &Settings) -> Notes {
+        Notes { low: s.low as i32, high: s.high as i32, interval: s.interval as i32, last: None, queue: VecDeque::new(), seek: 0 }
     }
 
+    /// The first note is uniform; the next ones move by 0..=2*interval steps (mean: interval), up or down.
     fn generate(&mut self) -> u8 {
-        let (b, r) = (BASES[self.clef][self.level], RANGES[self.clef][self.level]);
-        let n = if self.clef != 2 {
-            b + gen_range(0, r)
-        } else if self.drawn % 2 == 1 {
-            b + gen_range(0, 16 - b)
-        } else {
-            16 + gen_range(0, b + r - 16)
+        let (low, high) = (self.low, self.high);
+        let n = match self.last {
+            None => gen_range(low, high + 1),
+            Some(p) => {
+                let d = gen_range(0, 2 * self.interval + 1);
+                let dir = if gen_range(0, 2) == 0 { 1 } else { -1 };
+                let fits = |dir: i32| (low..=high).contains(&(p + dir * d));
+                if fits(dir) {
+                    p + dir * d
+                } else if fits(-dir) {
+                    p - dir * d
+                } else if high - p >= p - low {
+                    high
+                } else {
+                    low
+                }
+            }
         };
-        self.drawn += 1;
-        n
+        self.last = Some(n);
+        n as u8
     }
 
     pub fn next(&mut self) -> u8 {
@@ -97,32 +164,38 @@ impl Notes {
     }
 }
 
-pub const DURATION_MS: f64 = 120_000.0;
 pub const PENALTY_MS: f64 = 3_000.0;
+/// How long the halo of a right answer lasts.
+pub const FLASH_MS: f64 = 250.0;
 /// Distance between two notes, in staff units.
 pub const SPACING: f32 = 45.0;
 /// Clef width (40) plus one spacing: the bar where the current note waits for its answer.
 pub const START_X: f32 = 85.0;
-const MAX_SPEED: f32 = 240.0;
 
 /// Scrolling of the note stream: the farther the current note is from the bar, the faster it goes.
 pub struct Metronom {
     start: f32,
     len: f32,
     spacing: f32,
+    max_speed: f32,
     offset: f32,
     time: f64,
 }
 
 impl Metronom {
-    pub fn new(end: f32, start: f32, spacing: f32, now_ms: f64) -> Metronom {
-        Metronom { start, len: end - start, spacing, offset: end, time: now_ms }
+    pub fn new(end: f32, start: f32, spacing: f32, max_speed: f32, now_ms: f64) -> Metronom {
+        Metronom { start, len: end - start, spacing, max_speed, offset: end, time: now_ms }
+    }
+
+    /// Follows a new view width; the scroll position and the clock stay as they are.
+    pub fn resize(&mut self, end: f32) {
+        self.len = end - self.start;
     }
 
     /// Scrolls for the time elapsed since the last call; true when the first note left the screen.
     pub fn update(&mut self, pos: f32, now_ms: f64) -> bool {
         let pos = pos.max(self.start);
-        let speed = MAX_SPEED / self.len * ((pos - self.start) + self.spacing / 4.0);
+        let speed = self.max_speed / self.len * ((pos - self.start) + self.spacing / 4.0);
         let mut dt = (now_ms - self.time) as f32 * self.spacing / 1000.0 * speed / 60.0;
         if pos - dt < self.start {
             dt = pos - self.start;
@@ -143,42 +216,63 @@ pub struct VisNote {
     pub n: u8,
     pub bad: bool,
     pub current: bool,
+    /// 1.0 just after a right answer on this note, fading to 0.0 over `FLASH_MS`.
+    pub flash: f32,
 }
 
-/// One two-minute game.
+/// One answer of the game log; `key` is None for a note that passed the bar unanswered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Answer {
+    pub note: u8,
+    pub key: Option<usize>,
+    pub correct: bool,
+    pub response_ms: Option<i64>,
+}
+
+/// One game, `settings.duration_ms` long.
 pub struct Game {
     pub notes: Notes,
-    pub clef: usize,
-    pub level: usize,
+    pub settings: Settings,
     pub score: i32,
-    pub best: i32,
+    pub best: Option<i32>,
     pub stopped: bool,
+    pub answers: Vec<Answer>,
+    /// Unix seconds.
+    pub started_at: i64,
     metronom: Metronom,
     start_ms: f64,
     /// Index in `notes` of the note waiting for an answer, -1 when none (as in the original).
     current: i32,
+    /// Metronom time when `current` became the current note.
+    current_since: f64,
     key: Option<usize>,
+    /// (index in `notes`, Metronom time) of the last right answer.
+    flash: Option<(i32, f64)>,
 }
 
 impl Game {
-    pub fn new(clef: usize, level: usize, best: i32, view_w: f32, now_ms: f64) -> Game {
+    pub fn new(settings: Settings, best: Option<i32>, view_w: f32, now_ms: f64, started_at: i64) -> Game {
+        let settings = settings.clamped();
         Game {
-            notes: Notes::new(clef, level),
-            clef,
-            level,
+            notes: Notes::new(&settings),
+            settings,
             score: 0,
             best,
             stopped: false,
-            metronom: Metronom::new(view_w, START_X, SPACING, now_ms),
+            answers: Vec::new(),
+            started_at,
+            metronom: Metronom::new(view_w, START_X, SPACING, settings.max_speed as f32, now_ms),
             start_ms: now_ms,
             current: -1,
+            current_since: now_ms,
             key: None,
+            flash: None,
         }
     }
 
-    /// Key of this clef and level in the best-score table.
-    pub fn mode(&self) -> usize {
-        self.clef * 10 + self.level
+    /// Follows a new view width without touching score, notes or clock.
+    pub fn resize(&mut self, view_w: f32) {
+        self.metronom.resize(view_w);
     }
 
     /// Remembers a note button press; only the last one before the next frame counts.
@@ -194,8 +288,12 @@ impl Game {
         }
         let (n, _) = self.notes.get(self.current)?;
         let ok = self.notes.answer(key, self.current)?;
+        let response_ms = (self.metronom.time - self.current_since) as i64;
+        self.answers.push(Answer { note: n, key: Some(key), correct: ok, response_ms: Some(response_ms.max(0)) });
+        self.current_since = self.metronom.time;
         if ok {
             self.score += 1;
+            self.flash = Some((self.current, self.metronom.time));
         } else {
             self.start_ms -= PENALTY_MS;
         }
@@ -214,19 +312,25 @@ impl Game {
             let n = self.notes.next();
             if self.current == -1 {
                 self.current = idx;
+                self.current_since = self.metronom.time;
             }
             let bad = self.notes.get(idx).is_some_and(|(_, b)| b);
             let mut current = self.current == idx;
             if current {
                 if x < START_X {
                     self.notes.set_bad(idx);
+                    self.answers.push(Answer { note: n, key: None, correct: false, response_ms: None });
                     self.current = -1;
                     current = false;
                 } else {
                     pos = x - 3.0;
                 }
             }
-            out.push(VisNote { x, n, bad, current });
+            let flash = match self.flash {
+                Some((i, t)) if i == idx => (1.0 - (self.metronom.time - t) / FLASH_MS).clamp(0.0, 1.0) as f32,
+                _ => 0.0,
+            };
+            out.push(VisNote { x, n, bad, current, flash });
             x += SPACING;
         }
         (out, pos)
@@ -237,13 +341,14 @@ impl Game {
         if self.stopped {
             return false;
         }
-        if self.elapsed_ms() >= DURATION_MS {
+        if self.elapsed_ms() >= self.settings.duration_ms as f64 {
             self.stopped = true;
             return true;
         }
         if self.metronom.update(pos, now_ms) {
             self.notes.remove_first();
-            self.current -= 1;
+            self.current = (self.current - 1).max(-1);
+            self.flash = self.flash.and_then(|(i, t)| (i > 0).then_some((i - 1, t)));
         }
         false
     }
@@ -268,45 +373,107 @@ mod tests {
     fn bottom_line() {
         assert_eq!(placement(0, 18), (6.0, 0));
         assert_eq!(placement(1, 6), (6.0, 0));
-        assert_eq!(placement(3, 12), (6.0, 0));
-        assert_eq!(placement(4, 10), (6.0, 0));
         assert_eq!(placement(2, 15), (15.0, 0));
         assert_eq!(placement(2, 16), (4.0, 1));
     }
 
     #[test]
-    fn ranges() {
-        for clef in [0, 1, 3, 4] {
-            for level in 0..5 {
-                let (b, r) = (BASES[clef][level], RANGES[clef][level]);
-                let mut s = Notes::new(clef, level);
-                let v: Vec<u8> = (0..2000).map(|_| s.next()).collect();
-                assert!(v.iter().all(|&n| n >= b && n < b + r));
-                assert_eq!(*v.iter().min().unwrap(), b);
-                assert_eq!(*v.iter().max().unwrap(), b + r - 1);
-            }
-        }
+    fn presets_and_spans() {
+        assert_eq!(Settings::default().preset(), Some(0));
+        assert_eq!(Settings::default().with_clef(2).with_preset(4).preset(), Some(3)); // D3 : niv. 4 = niv. 5
+        let custom = Settings { low: 13, high: 30, ..Settings::default() };
+        assert_eq!(custom.preset(), None);
+        assert_eq!(custom.with_clef(1), Settings { clef: 1, low: 10, high: 16, ..custom });
     }
 
     #[test]
-    fn grand_staff_alternates() {
-        for level in 0..5 {
-            let (b, r) = (BASES[2][level], RANGES[2][level]);
-            let mut s = Notes::new(2, level);
-            for i in 0..2000 {
-                let n = s.next();
-                if i % 2 == 0 {
-                    assert!(n >= 16 && n < b + r)
-                } else {
-                    assert!(n >= b && n < 16)
+    fn settings_are_clamped() {
+        let s = Settings { clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5 };
+        assert_eq!(s.clamped(), Settings { clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144 });
+        assert_eq!(Settings { duration_ms: 104_000, max_speed: 250, ..Settings::default() }.clamped().duration_ms, 90_000);
+    }
+
+    #[test]
+    fn clef_change_keeps_settings_valid() {
+        for clef in 0..3 {
+            for (low, high) in [(0, 1), (12, 32), (25, 26), (0, 32)] {
+                let s = Settings { clef, low, high, ..Settings::default() }.clamped();
+                for to in 0..3 {
+                    let t = s.with_clef(to);
+                    assert_eq!(t, t.clamped(), "{clef} {low}-{high} -> {to}");
                 }
             }
         }
     }
 
     #[test]
+    fn draws_follow_settings() {
+        for clef in 0..3 {
+            for level in 0..5 {
+                for interval in 1..=7 {
+                    let s = Settings { interval, ..Settings::default().with_clef(clef).with_preset(level) };
+                    let mut q = Notes::new(&s);
+                    let v: Vec<u8> = (0..500).map(|_| q.next()).collect();
+                    assert!(v.iter().all(|&n| n >= s.low && n <= s.high));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_note_can_repeat() {
+        let s = Settings { interval: 1, ..Settings::default() };
+        let mut q = Notes::new(&s);
+        let v: Vec<u8> = (0..500).map(|_| q.next()).collect();
+        assert!(v.iter().all(|&n| n >= s.low && n <= s.high));
+        assert!(v.windows(2).any(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn mean_interval_follows_setting() {
+        for m in [1u8, 2, 4] {
+            let s = Settings { clef: 2, low: 0, high: 32, interval: m, ..Settings::default() };
+            let mut q = Notes::new(&s);
+            let v: Vec<i32> = (0..5000).map(|_| q.next() as i32).collect();
+            let mean = v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<i32>() as f32 / 4999.0;
+            assert!((mean - m as f32).abs() < 0.35, "m={m} mean={mean}");
+        }
+    }
+
+    #[test]
+    fn grand_staff_no_forced_alternation() {
+        let s = Settings { clef: 2, low: 16, high: 30, ..Settings::default() };
+        let mut q = Notes::new(&s);
+        assert!((0..500).all(|_| q.next() >= 16));
+    }
+
+    #[test]
+    fn speed_scales_scroll() {
+        let mut a = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
+        let mut b = Metronom::new(1000.0, 85.0, 45.0, 480.0, 0.0);
+        a.update(1000.0, 10.0);
+        b.update(1000.0, 10.0);
+        assert!(((1000.0 - b.offset) - 2.0 * (1000.0 - a.offset)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn game_ends_after_its_duration() {
+        let mut g = Game::new(Settings { duration_ms: 30_000, ..Settings::default() }, None, 1000.0, 0.0, 0);
+        let (mut t, mut end) = (0.0, None);
+        while t < 40_000.0 {
+            t += 16.0;
+            let (_, pos) = g.visible(1000.0);
+            if g.tick(pos, t) {
+                assert!(end.is_none());
+                end = Some(t);
+            }
+        }
+        assert!(end.is_some_and(|e| (30_000.0..=30_016.0).contains(&e)));
+    }
+
+    #[test]
     fn answer_marks_bad() {
-        let mut s = Notes::new(0, 0);
+        let mut s = Notes::new(&Settings::default());
         let n = s.next();
         assert_eq!(s.answer(note_name(n), 0), Some(true));
         assert_eq!(s.get(0), Some((n, false)));
@@ -318,7 +485,7 @@ mod tests {
 
     #[test]
     fn stops_at_bar() {
-        let mut m = Metronom::new(1000.0, 85.0, 45.0, 0.0);
+        let mut m = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
         assert!(!m.update(100.0, 60_000.0));
         assert_eq!(m.offset, 985.0);
         assert!(!m.update(85.0, 120_000.0));
@@ -327,19 +494,65 @@ mod tests {
 
     #[test]
     fn wraps() {
-        let mut m = Metronom::new(1000.0, 85.0, 45.0, 0.0);
+        let mut m = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
         m.offset = 1.0;
         assert!(m.update(1000.0, 10.0));
         assert!(m.offset > 44.0 && m.offset < 45.0);
     }
 
     fn ready() -> (Game, u8) {
-        let mut g = Game::new(0, 0, 0, 1000.0, 0.0);
+        let mut g = Game::new(Settings::default(), None, 1000.0, 0.0, 0);
         let (_, pos) = g.visible(1000.0);
         g.tick(pos, 16.0);
         let (v, _) = g.visible(1000.0);
         assert!(v[0].current);
         (g, v[0].n)
+    }
+
+    #[test]
+    fn right_answer_flashes_then_fades() {
+        let (mut g, n) = ready();
+        g.press(note_name(n)); g.apply_key();
+        let (v, pos) = g.visible(1000.0);
+        assert_eq!(v[0].flash, 1.0);
+        g.tick(pos, 16.0 + FLASH_MS + 50.0);
+        let (v, _) = g.visible(1000.0);
+        assert!(v.iter().all(|vn| vn.flash == 0.0));
+    }
+
+    #[test]
+    fn answers_are_logged() {
+        let (mut g, n) = ready();
+        g.press((note_name(n) + 1) % 7); g.apply_key();
+        assert_eq!(g.answers.len(), 1);
+        let a = g.answers[0];
+        assert_eq!((a.note, a.key, a.correct), (n, Some((note_name(n) + 1) % 7), false));
+        assert!(a.response_ms.is_some_and(|ms| ms >= 0));
+    }
+
+    #[test]
+    fn extreme_speed_does_not_overflow() {
+        for v in [i32::MIN, i32::MAX, -1] {
+            let s = Settings { max_speed: v, duration_ms: v, ..Settings::default() }.clamped();
+            assert!(SPEEDS.contains(&s.max_speed));
+        }
+    }
+
+    #[test]
+    fn resize_keeps_the_game() {
+        let (mut g, n) = ready();
+        g.press(note_name(n));
+        g.apply_key();
+        let second = g.notes.get(1);
+        g.resize(1500.0);
+        assert_eq!(g.score, 1);
+        assert_eq!(g.metronom.len, 1500.0 - START_X);
+        assert_eq!(g.notes.get(1), second);
+        let (v, _) = g.visible(1500.0);
+        assert!(v.iter().any(|vn| vn.current));
+        g.resize(300.0); // narrower than the notes' position: must not panic
+        let (_, pos) = g.visible(300.0);
+        g.tick(pos, 32.0);
     }
 
     #[test]
@@ -380,6 +593,7 @@ mod tests {
         let (v, _) = g.visible(1000.0);
         assert_eq!(g.notes.get(0), Some((n, true)));
         assert!(!v[0].current && v[1].current);
+        assert_eq!(g.answers.last().map(|a| a.key), Some(None));
     }
 
     #[test]
@@ -397,5 +611,14 @@ mod tests {
         assert!(g.stopped);
         g.press(0);
         assert_eq!(g.apply_key(), None);
+    }
+
+    #[test]
+    fn current_never_below_minus_one() {
+        let (mut g, _) = ready();
+        g.current = -1;
+        g.metronom.offset = 0.5;
+        assert!(!g.tick(1000.0, 32.0));
+        assert_eq!(g.current, -1);
     }
 }

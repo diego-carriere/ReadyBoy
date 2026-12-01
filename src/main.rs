@@ -1,27 +1,23 @@
 mod game;
 mod i18n;
-mod prefs;
+mod db;
+mod staff;
+mod start;
+mod ui;
+
+use std::sync::LazyLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound, stop_sound};
 use macroquad::miniquad::conf::{Icon, Platform};
 use macroquad::prelude::*;
 
-use game::{DURATION_MS, Game, START_X, VisNote, note_name, placement};
+use db::{Db, GameRecord, HistoryRow};
+use game::{Answer, Game, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
-use prefs::Prefs;
-
-const BTN: Color = Color::new(0.88, 0.88, 0.88, 1.0);
-const BTN_HOVER: Color = Color::new(0.95, 0.95, 0.95, 1.0);
-const BTN_DOWN: Color = Color::new(0.72, 0.72, 0.72, 1.0);
-const BORDER: Color = Color::new(0.45, 0.45, 0.45, 1.0);
-const DIALOG: Color = Color::new(0.16, 0.16, 0.16, 1.0);
-const DIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
-const WINDOW: Color = Color::new(0.0, 0.0, 0.5, 0.2);
-const LIMIT: Color = Color::new(0.0, 0.0, 0.0, 0.2);
-const TIMER_BG: Color = Color::new(0.6, 0.0, 0.0, 1.0);
-
-const SOLFEGE: [&str; 7] = ["Do", "Ré", "Mi", "Fa", "Sol", "La", "Si"];
-const LETTERS: [&str; 7] = ["C", "D", "E", "F", "G", "A", "B"];
+use staff::draw_zone;
+use start::{Start, start_screen};
+use ui::*;
 
 macro_rules! sounds {
     ($($n:literal)*) => { [$(include_bytes!(concat!("../assets/n", $n, ".ogg")) as &[u8],)* include_bytes!("../assets/coin.wav")] };
@@ -32,31 +28,6 @@ const SOUNDS: [&[u8]; 34] = sounds!(
     "17" "18" "19" "20" "21" "22" "23" "24" "25" "26" "27" "28" "29" "30" "31" "32"
 );
 const DUCK: usize = 33;
-
-const fn atlas(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-// Sprites of texture.png; one staff unit is one atlas pixel.
-const STAVE: Rect = atlas(0.0, 0.0, 330.0, 100.0);
-const STAVE2: Rect = atlas(0.0, 0.0, 330.0, 200.0);
-/// Clef of each clef index; index 2 (G+F) draws the F clef below and the G clef above instead.
-const CLEFS: [Rect; 5] = [
-    atlas(331.0, 0.0, 40.0, 100.0),
-    atlas(331.0, 100.0, 40.0, 100.0),
-    atlas(331.0, 0.0, 40.0, 100.0),
-    atlas(454.0, 0.0, 40.0, 100.0),
-    atlas(454.0, 100.0, 40.0, 100.0),
-];
-const CLEF_BG: Rect = atlas(372.0, 0.0, 40.0, 100.0);
-const CLEF_BG2: Rect = atlas(372.0, 0.0, 40.0, 200.0);
-const LEDGER: Rect = atlas(127.0, 201.0, 17.0, 3.0);
-const TIMER: Rect = atlas(146.0, 201.0, 1.0, 10.0);
-/// Notes as [stem up, stem down][black, red].
-const NOTE: [[Rect; 2]; 2] = [
-    [atlas(0.0, 213.0, 11.0, 29.0), atlas(12.0, 213.0, 11.0, 29.0)],
-    [atlas(24.0, 213.0, 11.0, 29.0), atlas(36.0, 213.0, 11.0, 29.0)],
-];
 
 fn window_conf() -> Conf {
     Conf {
@@ -78,53 +49,41 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Pixels per inch for a window `h` pixels tall.
-// shortcut: hauteur de fenêtre = 65 mm (téléphone en paysage), passer au vrai DPI si on veut des tailles physiques
-fn dpi(h: f32) -> f32 {
-    h / 65.0 * 25.4
+/// Game screen geometry in pixels: top bar, staff band and the row of seven note buttons.
+struct GameLayout {
+    top: Rect,
+    band: Rect,
+    keys: Rect,
+    /// Pixels per staff unit.
+    ratio: f32,
 }
 
-/// One Android "dp" in pixels: all interface sizes are taken from the original layouts in dp.
-fn dp(h: f32) -> f32 {
-    dpi(h) / 160.0
+fn game_layout(w: f32, h: f32, both: bool) -> GameLayout {
+    let u = unit(w, h);
+    let (m, gap) = (18.0 * u, 9.0 * u);
+    let top = Rect::new(m, m, (w - 2.0 * m).max(0.0), 32.0 * u);
+    let kw = (w - 2.0 * m).max(0.0);
+    let kh = (0.16 * h).min(0.75 * kw / 7.0);
+    let keys = Rect::new(m, (h - m - kh).max(0.0), kw, kh);
+    let by = top.bottom() + gap;
+    let band = Rect::new(m, by, kw, (keys.y - gap - by).max(1.0));
+    // Capped so that a narrow window still shows the start bar and two notes.
+    let ratio = (band.h / if both { 200.0 } else { 100.0 }).min(w / (START_X + 2.0 * SPACING));
+    GameLayout { top, band, keys, ratio }
 }
 
-/// Game screen geometry in pixels: staff zone (time bar of height `ct` on top) and square note buttons.
-struct Layout {
-    zone_y: f32,
-    zone_h: f32,
-    ct: f32,
-    btn: f32,
-    btn_x0: f32,
+/// "m:ss", rounded up to the next second.
+fn remaining_label(ms: f64) -> String {
+    let s = (ms.max(0.0) / 1000.0).ceil() as i64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The original sizing code, in millimetres: the staff grows up to 50 mm, then the buttons up to 15 mm.
-fn layout(w: f32, h: f32, big: bool, both: bool) -> Layout {
-    let (dpi, itm, margin) = (dpi(h), 25.39_f32, 5);
-    let px = |mm: i32| mm as f32 * dpi / itm;
-    let ct = (0.8 * dpi / itm) as i32;
-    let mut bw: i32 = if big { 15 } else { 8 };
-    let mut gh: i32 = 200;
-    if px(bw * 7) + 40.0 > w {
-        bw = ((w - 40.0) * itm / dpi / 7.0) as i32;
-    }
-    while (gh + 2) as f32 * itm / dpi < 50.0 && (gh + 2 + margin + ct) as f32 + px(bw) < h {
-        gh += 2;
-    }
-    while (gh + margin + ct) as f32 + px(bw + 1) < h && px(bw + 1) * 7.0 < w - (2 * margin) as f32 && bw < 15 {
-        bw += 1;
-    }
-    let btn = (px(bw) as i32).max(1) as f32;
-    let zone_h = (if both { gh + ct } else { gh / 2 + ct }) as f32;
-    let rest = (h - zone_h - btn).max(0.0);
-    Layout { zone_y: 0.4 * rest, zone_h, ct: ct as f32, btn, btn_x0: (w - 7.0 * btn) / 2.0 }
+fn time_bar_alarm(remaining_ms: f64) -> bool {
+    remaining_ms < 10_000.0
 }
 
 struct Assets {
-    background: Texture2D,
-    atlas: Texture2D,
-    sans: Font,
-    title: Font,
+    fonts: Fonts,
     sounds: Vec<Sound>,
     last: Option<usize>,
 }
@@ -142,347 +101,153 @@ impl Assets {
 
 enum Screen {
     Start,
-    Scores,
-    Game(Game),
+    /// Each row with its display columns, built once when the screen opens.
+    History { rows: Option<Vec<([String; 5], HistoryRow)>>, scroll: f32 },
+    Game(Box<Game>),
 }
 
-/// State of the start screen: list selections and the settings dialog (doremi, big, mute, duck) when open.
-struct Menu {
-    clef: usize,
-    level: usize,
-    clef_open: bool,
-    level_open: bool,
-    settings: Option<[bool; 4]>,
+/// Milliseconds since the first call, from a monotonic clock that never jumps back.
+fn now_ms() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Mouse snapshot handed to widgets; `Mouse::NONE` makes a widget inert (it sits under a popup).
-#[derive(Clone, Copy)]
-struct Mouse {
-    pos: Vec2,
-    down: bool,
-    released: bool,
+/// Unix seconds; 0 if the clock is set before 1970.
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-impl Mouse {
-    const NONE: Mouse = Mouse { pos: Vec2::new(-1.0e9, -1.0e9), down: false, released: false };
-
-    fn now() -> Mouse {
-        Mouse {
-            pos: mouse_position().into(),
-            down: is_mouse_button_down(MouseButton::Left),
-            released: is_mouse_button_released(MouseButton::Left),
-        }
-    }
-
-    /// Android buttons fire when the finger is lifted over them.
-    fn clicked(&self, r: Rect) -> bool {
-        self.released && r.contains(self.pos)
-    }
+fn new_game(db: &Db, s: Settings) -> Game {
+    let l = game_layout(screen_width(), screen_height(), s.clef == 2);
+    Game::new(s, db.best(&s), view_w(&l), now_ms(), unix_now())
 }
 
-/// Draws `s` with its left edge at `x`, vertically centred on `y`.
-fn text(font: &Font, s: &str, x: f32, y: f32, fs: f32, color: Color) {
-    let params = TextParams { font: Some(font), font_size: fs.max(1.0) as u16, color, ..Default::default() };
-    draw_text_ex(s, x, y + 0.36 * fs, params);
+/// Width of the note stream in staff units; `max` also drops a NaN from a zero-size window.
+fn view_w(l: &GameLayout) -> f32 {
+    (l.band.w / l.ratio).max(START_X + 2.0 * SPACING)
 }
 
-fn text_width(font: &Font, s: &str, fs: f32) -> f32 {
-    measure_text(s, Some(font), fs.max(1.0) as u16, 1.0).width
+/// Delay before the mouse can answer: the double-click on GO must not hit a note button underneath.
+const MOUSE_GRACE_MS: f64 = 400.0;
+
+fn mouse_enabled(stopped: bool, elapsed_ms: f64) -> bool {
+    !stopped && elapsed_ms >= MOUSE_GRACE_MS
 }
 
-fn centered(font: &Font, s: &str, r: Rect, fs: f32, color: Color) {
-    text(font, s, r.x + (r.w - text_width(font, s, fs)) / 2.0, r.y + r.h / 2.0, fs, color);
+fn record(db: &Db, g: &Game, finished: bool) {
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers });
 }
 
-fn button(font: &Font, m: Mouse, r: Rect, label: &str, fs: f32) -> bool {
-    let hover = r.contains(m.pos);
-    let color = if hover && m.down { BTN_DOWN } else if hover { BTN_HOVER } else { BTN };
-    draw_rectangle(r.x, r.y, r.w, r.h, color);
-    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, BORDER);
-    centered(font, label, r, fs, BLACK);
-    m.clicked(r)
+#[derive(Debug, PartialEq)]
+enum EndTitle {
+    /// The previous record.
+    NewBest(Option<i32>),
+    /// The current record.
+    Best(Option<i32>),
 }
 
-fn checkbox(font: &Font, m: Mouse, r: Rect, label: &str, value: &mut bool, fs: f32) {
-    let s = fs * 1.2;
-    let b = Rect::new(r.x, r.y + (r.h - s) / 2.0, s, s);
-    draw_rectangle(b.x, b.y, b.w, b.h, WHITE);
-    draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, BORDER);
-    if *value {
-        draw_line(b.x + s * 0.2, b.y + s * 0.5, b.x + s * 0.42, b.y + s * 0.75, s * 0.15, DARKGREEN);
-        draw_line(b.x + s * 0.42, b.y + s * 0.75, b.x + s * 0.82, b.y + s * 0.22, s * 0.15, DARKGREEN);
-    }
-    text(font, label, b.x + s * 1.5, r.y + r.h / 2.0, fs, WHITE);
-    if m.clicked(r) {
-        *value = !*value;
+/// `best` is the record before this game.
+fn end_title(score: i32, best: Option<i32>) -> EndTitle {
+    if score > best.unwrap_or(0) { EndTitle::NewBest(best) } else { EndTitle::Best(best) }
+}
+
+/// (right answers, wrong answers with a button); missed notes count as neither.
+fn tally(answers: &[Answer]) -> (usize, usize) {
+    let right = answers.iter().filter(|a| a.correct).count();
+    (right, answers.iter().filter(|a| !a.correct && a.key.is_some()).count())
+}
+
+fn duration_label(ms: i32) -> String {
+    let secs = ms / 1000;
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s:02}"),
     }
 }
 
-/// Android spinner: a box showing the choice; once open, a list below it, moved up as needed to stay on screen.
-fn dropdown(font: &Font, m: Mouse, r: Rect, items: &[&str], selected: &mut usize, open: &mut bool, fs: f32) {
-    let list_h = r.h * items.len() as f32;
-    let list = Rect::new(r.x, (r.y + r.h).min(screen_height() - list_h).max(0.0), r.w, list_h);
-    if *open {
-        if m.released {
-            if list.contains(m.pos) {
-                *selected = (((m.pos.y - list.y) / r.h) as usize).min(items.len() - 1);
-            }
-            *open = false;
-        }
-    } else if m.clicked(r) {
-        *open = true;
-    }
-    let pad = fs * 0.6;
-    let hover = r.contains(m.pos) && !*open;
-    draw_rectangle(r.x, r.y, r.w, r.h, if hover { BTN_HOVER } else { BTN });
-    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, BORDER);
-    text(font, items[*selected], r.x + pad, r.y + r.h / 2.0, fs, BLACK);
-    text(font, "▼", r.x + r.w - pad - text_width(font, "▼", fs), r.y + r.h / 2.0, fs, BLACK);
-    if *open {
-        for (i, item) in items.iter().enumerate() {
-            let ir = Rect::new(list.x, list.y + i as f32 * r.h, r.w, r.h);
-            draw_rectangle(ir.x, ir.y, ir.w, ir.h, if ir.contains(m.pos) { BTN_HOVER } else { WHITE });
-            draw_rectangle_lines(ir.x, ir.y, ir.w, ir.h, 1.0, BORDER);
-            text(font, item, ir.x + pad, ir.y + ir.h / 2.0, fs, BLACK);
-        }
+/// Date, clef and level, duration, score, mark.
+fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
+    let month = tr.months[usize::from(r.month).clamp(1, 12) - 1];
+    let date = format!("{month} {} {}", r.day, r.time);
+    let s = &r.settings;
+    let level = s.preset().map_or(tr.custom.to_string(), |i| format!("{} {}", tr.level, i + 1));
+    let mark = if !r.finished { tr.abandoned } else if r.record { tr.record_mark } else { "" };
+    [
+        date,
+        format!("{} · {level}", tr.clefs[s.clef.min(2)]),
+        duration_label(s.duration_ms),
+        score_or_dash(r.finished.then_some(r.score)),
+        mark.into(),
+    ]
+}
+
+fn clamp_scroll(scroll: f32, content_h: f32, view_h: f32) -> f32 {
+    scroll.clamp(0.0, (content_h - view_h).max(0.0))
+}
+
+fn draw_star(cx: f32, cy: f32, rad: f32, color: Color) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let tip = |k: usize| {
+        let (a, r) = (k as f32 * PI / 5.0 - FRAC_PI_2, if k.is_multiple_of(2) { rad } else { 0.4 * rad });
+        vec2(cx + r * a.cos(), cy + r * a.sin())
+    };
+    for k in 0..10 {
+        draw_triangle(vec2(cx, cy), tip(k), tip(k + 1), color);
     }
 }
 
-/// `Some(true)` on OK, `Some(false)` on cancel: Escape (Android's back key) or, when `outside_cancels`,
-/// a click outside the dialog.
-fn dialog_result(m: Mouse, ok: Rect, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
-    if m.clicked(ok) {
-        Some(true)
-    } else if escape || (outside_cancels && m.released && !frame.contains(m.pos)) {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-/// Modal dialog: dimmed screen, box, title and an OK button. Returns the area left for the content and
-/// the outcome (see `dialog_result`).
-fn dialog(font: &Font, m: Mouse, title: &str, content_h: f32, fs: f32, dp: f32, outside_cancels: bool) -> (Rect, Option<bool>) {
+fn history_screen(a: &Assets, tr: &Tr, rows: &Option<Vec<([String; 5], HistoryRow)>>, scroll: &mut f32) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
-    draw_rectangle(0.0, 0.0, w, h, DIM);
-    let pad = 16.0 * dp;
-    let title_h = fs * 2.6;
-    let btn = vec2(100.0 * dp, 40.0 * dp);
-    let bw = (360.0 * dp).min(w - 2.0 * pad);
-    let bh = title_h + content_h + btn.y + 2.0 * pad;
-    let b = Rect::new((w - bw) / 2.0, (h - bh) / 2.0, bw, bh);
-    draw_rectangle(b.x, b.y, b.w, b.h, DIALOG);
-    draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, BORDER);
-    text(font, title, b.x + pad, b.y + title_h / 2.0, fs * 1.2, WHITE);
-    draw_line(b.x, b.y + title_h, b.x + b.w, b.y + title_h, 1.0, BORDER);
-    let ok = Rect::new(b.x + b.w - pad - btn.x, b.y + b.h - pad - btn.y, btn.x, btn.y);
-    button(font, m, ok, "OK", fs);
-    let result = dialog_result(m, ok, b, is_key_pressed(KeyCode::Escape), outside_cancels);
-    (Rect::new(b.x + pad, b.y + title_h + pad / 2.0, b.w - 2.0 * pad, content_h), result)
-}
-
-fn flag(prefs: &Prefs, key: &str) -> bool {
-    prefs.get(key).unwrap_or(0) != 0
-}
-
-/// "Do Ré Mi" names; when never set, follow the language (see the plan's only deliberate change).
-fn doremi(prefs: &Prefs, tr: &Tr) -> bool {
-    prefs.get("notesMode").map_or(tr.fr, |mode| mode == 0)
-}
-
-fn save(prefs: &Prefs) {
-    if let Err(e) = prefs.save() {
-        eprintln!("solfaread: cannot save the settings: {e}");
-    }
-}
-
-/// Pixels per staff unit; the grand staff (G+F) fits two staves in the zone.
-fn staff_ratio(l: &Layout, both: bool) -> f32 {
-    (l.zone_h - l.ct) / 100.0 * if both { 0.5 } else { 1.0 }
-}
-
-fn new_game(prefs: &Prefs, clef: usize, level: usize) -> Game {
-    let (w, h) = (screen_width(), screen_height());
-    let ratio = staff_ratio(&layout(w, h, flag(prefs, "bigButtons"), clef == 2), clef == 2);
-    let best = prefs.get(&(clef * 10 + level).to_string()).unwrap_or(0);
-    Game::new(clef, level, best, w / ratio, get_time() * 1000.0)
-}
-
-/// Draws in staff units: x to the right, y up from the bottom of the staff zone.
-struct Staff<'a> {
-    atlas: &'a Texture2D,
-    bottom: f32,
-    ratio: f32,
-}
-
-impl Staff<'_> {
-    fn sprite(&self, src: Rect, x: f32, y: f32) {
-        let params = DrawTextureParams { dest_size: Some(vec2(src.w, src.h) * self.ratio), source: Some(src), ..Default::default() };
-        draw_texture_ex(self.atlas, x * self.ratio, self.bottom - (y + src.h) * self.ratio, WHITE, params);
-    }
-
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        draw_rectangle(x * self.ratio, self.bottom - (y + h) * self.ratio, w * self.ratio, h * self.ratio, color);
-    }
-}
-
-/// The staff zone as the original GLRenderer drew it: staff, notes, clef, bar, then the time bar on top.
-fn draw_zone(a: &Assets, g: &Game, notes: &[VisNote], l: &Layout, ratio: f32) {
-    let w = screen_width();
-    let both = g.clef == 2;
-    let s = Staff { atlas: &a.atlas, bottom: l.zone_y + l.zone_h, ratio };
-    draw_rectangle(0.0, l.zone_y, w, l.zone_h, BLACK);
-    let stave = if both { STAVE2 } else { STAVE };
-    let params = DrawTextureParams { dest_size: Some(vec2(w, stave.h * ratio)), source: Some(stave), ..Default::default() };
-    draw_texture_ex(&a.atlas, 0.0, s.bottom - stave.h * ratio, WHITE, params);
-    for n in notes {
-        let (k, staff) = placement(g.clef, n.n);
-        let base = 100.0 * staff as f32;
-        let up = 9.5 + 3.5 * k;
-        if up < 35.0 {
-            let mut p = 28.0;
-            while p > up + 1.0 {
-                s.sprite(LEDGER, n.x - 3.0, base + p - 1.0);
-                p -= 7.0;
+    let (u, f) = (unit(w, h), &a.fonts);
+    let (pad, row_h, fs) = (24.0 * u, 44.0 * u, 18.0 * u);
+    let head_h = 64.0 * u;
+    let list = Rect::new(pad, head_h + pad, w - 2.0 * pad, (h - head_h - 2.0 * pad).max(0.0));
+    let unavailable = rows.is_none();
+    let rows = rows.as_deref().unwrap_or_default();
+    let content_h = rows.len() as f32 * row_h;
+    *scroll = clamp_scroll(*scroll - mouse_wheel().1 * 3.0 * row_h, content_h, list.h);
+    // Only the visible rows are measured and drawn.
+    let first = (*scroll / row_h) as usize;
+    let last = (((*scroll + list.h) / row_h).ceil() as usize).min(rows.len());
+    let cols = [0.0, 0.2, 0.56, 0.68];
+    let col_x = |c: usize| list.x + list.w * cols[c];
+    for (i, (c, r)) in rows.iter().enumerate().take(last).skip(first) {
+        let y = list.y + i as f32 * row_h - *scroll;
+        if i % 2 == 0 {
+            draw_rectangle(list.x, y, list.w, row_h, SURFACE);
+        }
+        let (mid, dim) = (y + row_h / 2.0, if r.finished { TEXT } else { TEXT_DIM });
+        text(&f.regular, &c[0], col_x(0) + pad / 2.0, mid, fs, TEXT_DIM);
+        text(&f.regular, &c[1], col_x(1), mid, fs, dim);
+        text(&f.regular, &c[2], col_x(2), mid, fs, TEXT_DIM);
+        text_right(&f.bold, &c[3], col_x(3) + 3.0 * fs, mid, fs, dim);
+        let mark = if r.record { ACCENT } else { TEXT_DIM };
+        let mx = list.x + list.w * 0.8;
+        // The UI font has no ★: draw it.
+        match c[4].strip_prefix('★') {
+            Some(rest) => {
+                draw_star(mx + 0.5 * fs, mid, 0.5 * fs, mark);
+                text(&f.bold, rest.trim_start(), mx + 1.4 * fs, mid, fs, mark);
             }
-        } else if up > 63.0 {
-            let mut p = 70.0;
-            while p < up + 6.0 {
-                s.sprite(LEDGER, n.x - 3.0, base + p - 1.0);
-                p += 7.0;
-            }
-        }
-        let name = atlas(18.0 * note_name(n.n) as f32, 201.0, 18.0, 11.0);
-        if k > 17.0 {
-            s.sprite(NOTE[1][n.bad as usize], n.x, base + up - 19.0);
-            if n.bad {
-                s.sprite(name, n.x - 9.0, base + up - 14.0);
-            }
-        } else {
-            s.sprite(NOTE[0][n.bad as usize], n.x, base + up);
-            if n.bad {
-                s.sprite(name, n.x, base + up + 15.0);
-            }
-        }
-        if n.current {
-            s.rect(n.x - 3.0, base, 17.0, 100.0, WINDOW);
+            None => text(&f.bold, &c[4], mx, mid, fs, mark),
         }
     }
-    if both {
-        s.sprite(CLEF_BG2, 0.0, 0.0);
-        s.sprite(CLEFS[1], 0.0, 0.0);
-        s.sprite(CLEFS[0], 0.0, 100.0);
-        s.rect(START_X, 100.0, 1.0, 100.0, LIMIT);
-    } else {
-        s.sprite(CLEF_BG, 0.0, 0.0);
-        s.sprite(CLEFS[g.clef], 0.0, 0.0);
+    // Rows are not clipped: cover what spills over the header and the bottom margin.
+    draw_rectangle(0.0, 0.0, w, list.y, BG);
+    draw_rectangle(0.0, list.bottom(), w, h - list.bottom(), BG);
+    if content_h > list.h {
+        let bar_h = list.h * list.h / content_h;
+        let y = list.y + (list.h - bar_h) * *scroll / (content_h - list.h);
+        draw_rectangle(list.right() - 4.0 * u, y, 4.0 * u, bar_h, BUTTON_DOWN);
     }
-    s.rect(START_X, 0.0, 1.0, 100.0, LIMIT);
-    draw_rectangle(0.0, l.zone_y, w, l.ct, TIMER_BG);
-    let shift = (g.elapsed_ms() / DURATION_MS) as f32 * w;
-    let params = DrawTextureParams { dest_size: Some(vec2(w, l.ct)), source: Some(TIMER), ..Default::default() };
-    draw_texture_ex(&a.atlas, shift, l.zone_y, WHITE, params);
-}
-
-fn start_screen(a: &Assets, tr: &Tr, prefs: &mut Prefs, menu: &mut Menu) -> Option<Screen> {
-    let (w, h) = (screen_width(), screen_height());
-    let dp = dp(h);
-    let (fs, pad) = (18.0 * dp, 16.0 * dp);
-    let title = Rect::new(pad, pad, w - 2.0 * pad, 52.0 * dp);
-    centered(&a.title, "SolfaRead", title, 40.0 * dp, WHITE);
-
-    if let Some(s) = &mut menu.settings {
-        let labels = ["Do Ré Mi", tr.big_buttons, tr.mute, tr.mute_duck];
-        let row = 44.0 * dp;
-        let m = Mouse::now();
-        let (area, result) = dialog(&a.sans, m, tr.settings, row * 4.0, fs, dp, true);
-        for (i, label) in labels.iter().enumerate() {
-            checkbox(&a.sans, m, Rect::new(area.x, area.y + i as f32 * row, area.w, row), label, &mut s[i], fs);
-        }
-        if result == Some(true) {
-            prefs.set("notesMode", if s[0] { 0 } else { 1 });
-            prefs.set("bigButtons", s[1] as i32);
-            prefs.set("muteSound", s[2] as i32);
-            prefs.set("muteDuck", s[3] as i32);
-            save(prefs);
-        }
-        if result.is_some() {
-            menu.settings = None;
-        }
-        return None;
+    text(&f.bold, tr.history, pad, head_h / 2.0 + pad / 2.0, 32.0 * u, TEXT);
+    if unavailable {
+        centered(&f.regular, tr.history_unavailable, list, 22.0 * u, TEXT_DIM);
     }
-
-    if is_key_pressed(KeyCode::Escape) {
-        if menu.clef_open || menu.level_open {
-            menu.clef_open = false;
-            menu.level_open = false;
-        } else {
-            macroquad::miniquad::window::order_quit();
-        }
-    }
-    // The three columns of the original layout: widgets stacked in the middle one, centred vertically.
-    let col_w = (w - 2.0 * pad) / 3.0;
-    let (row, gap) = (48.0 * dp, 4.0 * dp);
-    let free_top = title.y + title.h;
-    let top = free_top + (h - pad - free_top - (5.0 * row + 4.0 * gap)) / 2.0;
-    let r = |i: f32| Rect::new(pad + col_w, top + i * (row + gap), col_w, row);
-
-    let popup = menu.clef_open || menu.level_open;
-    let m = if popup { Mouse::NONE } else { Mouse::now() };
-    let mut next = None;
-    if button(&a.sans, m, r(2.0), tr.score, fs) {
-        next = Some(Screen::Scores);
-    }
-    if button(&a.sans, m, r(3.0), tr.settings, fs) {
-        menu.settings = Some([doremi(prefs, tr), flag(prefs, "bigButtons"), flag(prefs, "muteSound"), flag(prefs, "muteDuck")]);
-    }
-    if button(&a.sans, m, r(4.0), "GO !", fs) {
-        prefs.set("current_mode", menu.clef as i32);
-        prefs.set("current_level", menu.level as i32);
-        save(prefs);
-        next = Some(Screen::Game(new_game(prefs, menu.clef, menu.level)));
-    }
-    // Drawn bottom-up so that an open list covers the widgets below it.
-    let level_m = if menu.level_open { Mouse::now() } else { m };
-    dropdown(&a.sans, level_m, r(1.0), &tr.levels, &mut menu.level, &mut menu.level_open, fs);
-    let clef_m = if menu.clef_open { Mouse::now() } else { m };
-    dropdown(&a.sans, clef_m, r(0.0), &tr.clefs, &mut menu.clef, &mut menu.clef_open, fs);
-    next
-}
-
-fn scores_screen(a: &Assets, tr: &Tr, prefs: &Prefs) -> Option<Screen> {
-    if is_key_pressed(KeyCode::Escape) {
+    let back = Rect::new(w - pad - 140.0 * u, pad / 2.0 + 4.0 * u, 140.0 * u, head_h - 8.0 * u);
+    if button_hint(f, Mouse::now(), back, tr.home, tr.esc, 18.0 * u, false) || is_key_pressed(KeyCode::Escape) {
         return Some(Screen::Start);
-    }
-    let (w, h) = (screen_width(), screen_height());
-    let dp = dp(h);
-    let (fs, margin, inset) = (18.0 * dp, 1.0 * dp, 8.0 * dp);
-    let header_bg = Color::from_rgba(176, 176, 255, 221);
-    let score_bg = Color::from_rgba(0, 0, 255, 69);
-    // Middle half of the width; the label column fits its longest text, the five level columns share the rest.
-    let x0 = w / 4.0;
-    let label_w = tr.table_rows.iter().chain([&tr.levels_header]).map(|s| text_width(&a.sans, s, fs)).fold(0.0, f32::max) + 2.0 * inset;
-    let cell_w = (w / 2.0 - label_w) / 5.0;
-    let row_h = fs * 2.0;
-    let y0 = (h - 6.0 * row_h) / 2.0;
-    for row in 0..6 {
-        for col in 0..6 {
-            let (x, cw) = if col == 0 { (x0, label_w) } else { (x0 + label_w + (col - 1) as f32 * cell_w, cell_w) };
-            let r = Rect::new(x + margin, y0 + row as f32 * row_h + margin, cw - 2.0 * margin, row_h - 2.0 * margin);
-            let (bg, fg) = if row == 0 || col == 0 { (header_bg, BLACK) } else { (score_bg, WHITE) };
-            draw_rectangle(r.x, r.y, r.w, r.h, bg);
-            let s = match (row, col) {
-                (0, 0) => tr.levels_header.to_string(),
-                (0, c) => c.to_string(),
-                (r, 0) => tr.table_rows[r - 1].to_string(),
-                (r, c) => prefs.get(&((r - 1) * 10 + c - 1).to_string()).unwrap_or(0).to_string(),
-            };
-            if col == 0 {
-                text(&a.sans, &s, r.x + inset, r.y + r.h / 2.0, fs, fg);
-            } else {
-                centered(&a.sans, &s, r, fs, fg);
-            }
-        }
     }
     None
 }
@@ -496,46 +261,101 @@ fn sound_to_play(right: bool, n: u8, mute: bool, mute_duck: bool) -> Option<usiz
     }
 }
 
-fn game_screen(a: &mut Assets, tr: &Tr, prefs: &mut Prefs, g: &mut Game) -> Option<Screen> {
+/// Score, time bar (red in the last seconds) and remaining time.
+fn top_bar(f: &Fonts, tr: &Tr, g: &Game, r: Rect, u: f32) {
+    let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
+    let label = remaining_label(remaining);
+    let (small, big) = (14.0 * u, 24.0 * u);
+    let sw = text_width(&f.regular, tr.score, small);
+    text(&f.regular, tr.score, r.x, r.y + r.h / 2.0, small, TEXT_DIM);
+    let score_x = r.x + sw + 10.0 * u;
+    text(&f.bold, &g.score.to_string(), score_x, r.y + r.h / 2.0, big, TEXT);
+    // Room for three digits, and for the widest label, so the bar does not jump.
+    let x0 = score_x + text_width(&f.bold, "000", big) + 20.0 * u;
+    let x1 = r.right() - text_width(&f.bold, "0:00", big) - 20.0 * u;
+    text_right(&f.bold, &label, r.right(), r.y + r.h / 2.0, big, TEXT);
+    let (bw, bh) = ((x1 - x0).max(0.0), 6.0 * u);
+    let by = r.y + (r.h - bh) / 2.0;
+    draw_rectangle(x0, by, bw, bh, SURFACE);
+    let left = (remaining / g.settings.duration_ms as f64).clamp(0.0, 1.0) as f32;
+    draw_rectangle(x0, by, bw * left, bh, if time_bar_alarm(remaining) { WRONG } else { ACCENT });
+}
+
+/// Score panel over the dimmed game. Clicks outside it are ignored: a late click on a note must not close it.
+fn end_panel(f: &Fonts, tr: &Tr, db: &Db, g: &Game, u: f32) -> Option<Screen> {
+    let pad = 24.0 * u;
+    let b = modal_box(480.0 * u, 330.0 * u, pad);
+    let row = |y: f32, hh: f32| Rect::new(b.x, b.y + y * u, b.w, hh * u);
+    centered(&f.regular, &tr.game_over.to_uppercase(), row(24.0, 20.0), 16.0 * u, TEXT_DIM);
+    centered(&f.bold, &g.score.to_string(), row(48.0, 96.0), 88.0 * u, TEXT);
+    // A pair of (text, bold, colour) pieces centred as one line.
+    let line = |r: Rect, parts: &[(String, bool, Color, f32)]| {
+        let gap = 10.0 * u;
+        let font = |bold| if bold { &f.bold } else { &f.regular };
+        let total: f32 = parts.iter().map(|(t, bold, _, fs)| text_width(font(*bold), t, *fs)).sum::<f32>() + gap * (parts.len() - 1) as f32;
+        let mut x = r.x + (r.w - total) / 2.0;
+        for (t, bold, color, fs) in parts {
+            text(font(*bold), t, x, r.y + r.h / 2.0, *fs, *color);
+            x += text_width(font(*bold), t, *fs) + gap;
+        }
+    };
+    let dim = |t: String| (t, false, TEXT_DIM, 16.0 * u);
+    let parts = match end_title(g.score, g.best) {
+        EndTitle::NewBest(prev) => {
+            let mut p = vec![(tr.new_best.to_string(), true, ACCENT, 22.0 * u)];
+            p.extend(prev.map(|v| dim(format!("{} {v}", tr.previous))));
+            p
+        }
+        EndTitle::Best(best) => vec![dim(tr.best.to_string()), (score_or_dash(best), true, TEXT, 22.0 * u)],
+    };
+    line(row(152.0, 30.0), &parts);
+    let (right, wrong) = tally(&g.answers);
+    centered(&f.regular, &format!("{right} {} · {wrong} {}", tr.right, tr.wrong), row(186.0, 26.0), 18.0 * u, TEXT_DIM);
+    let (gap, bh) = (12.0 * u, 60.0 * u);
+    let bw = (b.w - 2.0 * pad - gap) / 2.0;
+    let by = b.bottom() - pad - bh;
+    let m = Mouse::now();
+    let home = button_hint(f, m, Rect::new(b.x + pad, by, bw, bh), tr.home, tr.esc, 22.0 * u, false);
+    let again = button_hint(f, m, Rect::new(b.x + pad + bw + gap, by, bw, bh), tr.play_again, tr.enter, 22.0 * u, true);
+    if again || enter_pressed() {
+        return Some(Screen::Game(Box::new(new_game(db, g.settings))));
+    }
+    (home || is_key_pressed(KeyCode::Escape)).then_some(Screen::Start)
+}
+
+fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game) -> Option<Screen> {
     if is_key_pressed(KeyCode::Escape) && !g.stopped {
+        if !g.answers.is_empty() {
+            record(db, g, false);
+        }
         return Some(Screen::Start);
     }
     if let Some((right, n)) = g.apply_key()
-        && let Some(i) = sound_to_play(right, n, flag(prefs, "muteSound"), flag(prefs, "muteDuck"))
+        && let Some(i) = sound_to_play(right, n, db.flag("mute"), db.flag("mute_duck"))
     {
         a.play(i);
     }
     let (w, h) = (screen_width(), screen_height());
-    let l = layout(w, h, flag(prefs, "bigButtons"), g.clef == 2);
-    let ratio = staff_ratio(&l, g.clef == 2);
-    let (notes, pos) = g.visible(w / ratio);
-    g.tick(pos, get_time() * 1000.0);
-    draw_zone(a, g, &notes, &l, ratio);
-    let names = if doremi(prefs, tr) { SOLFEGE } else { LETTERS };
-    let m = if g.stopped { Mouse::NONE } else { Mouse::now() };
-    for (k, name) in names.iter().enumerate() {
-        let r = Rect::new(l.btn_x0 + k as f32 * l.btn, h - l.btn, l.btn, l.btn);
-        if button(&a.sans, m, r, name, 0.35 * l.btn) {
+    let l = game_layout(w, h, g.settings.clef == 2);
+    let (notes, pos) = g.visible(view_w(&l));
+    if g.tick(pos, now_ms()) {
+        record(db, g, true);
+    }
+    let u = unit(w, h);
+    top_bar(&a.fonts, tr, g, l.top, u);
+    draw_zone(&a.fonts, g, &notes, l.band, l.ratio);
+    let m = if mouse_enabled(g.stopped, g.elapsed_ms()) { Mouse::now() } else { Mouse::NONE };
+    // Several answers in one frame: the highest note wins.
+    let key = if g.stopped { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
+    for (k, (r, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
+        let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
+        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) {
             g.press(k);
         }
     }
     if g.stopped {
-        let dp = dp(h);
-        let fs = 18.0 * dp;
-        let title = if g.score > g.best { tr.best_score } else { tr.your_score };
-        // The original lets clicks outside this dialog fall through to the (now inert) note buttons,
-        // so a late note click does not dismiss the score.
-        let (area, result) = dialog(&a.sans, Mouse::now(), title, 2.0 * fs, fs, dp, false);
-        text(&a.sans, &g.score.to_string(), area.x, area.y + area.h / 2.0, fs, WHITE);
-        // OK and cancel both close the game, keeping the score when it beats the best one.
-        if result.is_some() {
-            let key = g.mode().to_string();
-            if g.score > prefs.get(&key).unwrap_or(0) {
-                prefs.set(&key, g.score);
-                save(prefs);
-            }
-            return Some(Screen::Start);
-        }
+        // The game was recorded when it ended: the panel only navigates.
+        return end_panel(&a.fonts, tr, db, g, u);
     }
     None
 }
@@ -549,41 +369,38 @@ async fn main() {
         sounds.push(load_sound_from_bytes(bytes).await.expect("embedded sound"));
     }
     let mut a = Assets {
-        background: Texture2D::from_file_with_format(include_bytes!("../assets/background.png"), None),
-        atlas: Texture2D::from_file_with_format(include_bytes!("../assets/texture.png"), None),
-        sans: font(include_bytes!("../assets/DejaVuSans.ttf")),
-        title: font(include_bytes!("../assets/DejaVuSerif-BoldItalic.ttf")),
+        fonts: Fonts {
+            regular: font(include_bytes!("../assets/AtkinsonHyperlegible-Regular.ttf")),
+            bold: font(include_bytes!("../assets/AtkinsonHyperlegible-Bold.ttf")),
+            music: font(include_bytes!("../assets/NotoMusic-Regular.ttf")),
+        },
         sounds,
         last: None,
     };
     let tr = i18n::current();
-    let mut prefs = Prefs::load();
-    let mut menu = Menu {
-        clef: prefs.get("current_mode").unwrap_or(0).clamp(0, 4) as usize,
-        level: prefs.get("current_level").unwrap_or(0).clamp(0, 4) as usize,
-        clef_open: false,
-        level_open: false,
-        settings: None,
-    };
+    let db = Db::open();
+    let mut start = Start::new(db.load_settings());
     let mut screen = Screen::Start;
     let mut last_size = vec2(screen_width(), screen_height());
     loop {
+        if is_mouse_button_pressed(MouseButton::Left) {
+            PRESS.set(mouse_position().into());
+        }
         let size = vec2(screen_width(), screen_height());
-        // A new window size restarts a running game, as Android's onSurfaceChanged did; a finished one
-        // keeps its score dialog.
+        // A new window size keeps a running game going; a finished one keeps its score dialog.
         if size != last_size {
             if let Screen::Game(g) = &mut screen
                 && !g.stopped
             {
-                *g = new_game(&prefs, g.clef, g.level);
+                g.resize(view_w(&game_layout(size.x, size.y, g.settings.clef == 2)));
             }
             last_size = size;
         }
-        draw_texture_ex(&a.background, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
+        draw_rectangle(0.0, 0.0, size.x, size.y, BG);
         let next = match &mut screen {
-            Screen::Start => start_screen(&a, tr, &mut prefs, &mut menu),
-            Screen::Scores => scores_screen(&a, tr, &prefs),
-            Screen::Game(g) => game_screen(&mut a, tr, &mut prefs, g),
+            Screen::Start => start_screen(&a.fonts, tr, &db, &mut start),
+            Screen::History { rows, scroll } => history_screen(&a, tr, rows, scroll),
+            Screen::Game(g) => game_screen(&mut a, tr, &db, g),
         };
         if let Some(next) = next {
             screen = next;
@@ -597,17 +414,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_sane() {
-        for (w, h) in [(1.0, 1.0), (30.0, 300.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 400.0), (800.0, 2000.0)] {
-            for big in [false, true] {
-                for both in [false, true] {
-                    let l = layout(w, h, big, both);
-                    assert!(l.btn >= 1.0 && l.zone_y >= 0.0 && l.ct >= 0.0 && l.zone_h > l.ct);
-                }
+    fn game_layout_sane() {
+        for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
+            for both in [false, true] {
+                let l = game_layout(w, h, both);
+                for r in [l.top, l.band, l.keys].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5); }
+                assert!(view_w(&l).is_finite() && view_w(&l) >= START_X + 2.0 * SPACING - 1e-3);
             }
         }
-        let l = layout(1280.0, 720.0, false, false);
-        assert_eq!((l.btn, l.zone_h, l.ct), (144.0, 285.0, 8.0));
+    }
+
+    #[test]
+    fn mouse_waits_after_start() {
+        assert!(!mouse_enabled(false, 0.0) && !mouse_enabled(false, 399.0));
+        assert!(mouse_enabled(false, 400.0) && mouse_enabled(false, 5000.0));
+        assert!(!mouse_enabled(true, 5000.0));
+    }
+
+    #[test]
+    fn time_labels() {
+        assert_eq!(remaining_label(120_000.0), "2:00");
+        assert_eq!(remaining_label(59_001.0), "1:00");
+        assert_eq!(remaining_label(9_500.0), "0:10");
+        assert_eq!(remaining_label(0.0), "0:00");
+        assert!(time_bar_alarm(9_999.0) && !time_bar_alarm(10_000.0));
+    }
+
+    #[test]
+    fn now_ms_is_monotonic() {
+        let a = now_ms();
+        let b = now_ms();
+        assert!(a >= 0.0 && b >= a);
     }
 
     #[test]
@@ -621,13 +458,33 @@ mod tests {
     }
 
     #[test]
-    fn end_dialog_ignores_clicks_outside() {
-        let frame = Rect::new(100.0, 100.0, 200.0, 100.0);
-        let ok = Rect::new(250.0, 170.0, 40.0, 20.0);
-        let outside = Mouse { pos: vec2(10.0, 10.0), down: false, released: true };
-        assert_eq!(dialog_result(outside, ok, frame, false, false), None);
-        assert_eq!(dialog_result(outside, ok, frame, false, true), Some(false));
-        assert_eq!(dialog_result(Mouse { pos: vec2(260.0, 180.0), ..outside }, ok, frame, false, false), Some(true));
-        assert_eq!(dialog_result(Mouse::NONE, ok, frame, true, false), Some(false));
+    fn end_title_cases() {
+        assert_eq!(end_title(48, Some(42)), EndTitle::NewBest(Some(42)));
+        assert_eq!(end_title(10, None), EndTitle::NewBest(None));
+        assert_eq!(end_title(0, None), EndTitle::Best(None));
+        assert_eq!(end_title(42, Some(42)), EndTitle::Best(Some(42)));
+    }
+
+    #[test]
+    fn tally_ignores_missed_notes() {
+        let a = |key, correct| Answer { note: 16, key, correct, response_ms: None };
+        assert_eq!(tally(&[a(Some(0), true), a(Some(1), false), a(None, false), a(Some(0), true)]), (2, 1));
+    }
+
+    #[test]
+    fn history_labels() {
+        let row = HistoryRow { month: 11, day: 30, time: "21:42".into(), settings: Settings::default().with_preset(3),
+                               score: 48, finished: true, record: true };
+        assert_eq!(history_columns(&i18n::EN, &row), ["Nov 30 21:42", "G clef · Level 4", "2 min", "48", "★ best"].map(String::from));
+        let custom = HistoryRow { settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
+                                  finished: false, record: false, ..row };
+        assert_eq!(history_columns(&i18n::EN, &custom)[1..], ["G and F clefs · custom", "1 min 30", "–", "abandoned"].map(String::from));
+    }
+
+    #[test]
+    fn scroll_is_clamped() {
+        assert_eq!(clamp_scroll(-50.0, 1000.0, 400.0), 0.0);
+        assert_eq!(clamp_scroll(900.0, 1000.0, 400.0), 600.0);
+        assert_eq!(clamp_scroll(100.0, 300.0, 400.0), 0.0);
     }
 }

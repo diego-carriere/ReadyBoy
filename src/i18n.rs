@@ -1,56 +1,91 @@
-//! English and French texts. The language comes from LC_ALL, LC_MESSAGES or LANG.
+//! Interface texts (English only).
 
 pub struct Tr {
-    pub fr: bool,
-    pub clefs: [&'static str; 5],
-    pub levels: [&'static str; 5],
+    pub clefs: [&'static str; 3],
     pub score: &'static str,
-    pub settings: &'static str,
-    pub big_buttons: &'static str,
+    pub clef_label: &'static str,
+    pub presets: &'static str,
+    pub notes_label: &'static str,
+    pub notes_count: &'static str,
+    pub interval_label: &'static str,
+    pub stepwise: &'static str,
+    pub leaps: &'static str,
+    /// Names of the intervals 1..=7 steps.
+    pub intervals: [&'static str; 7],
+    pub duration_label: &'static str,
+    pub speed_label: &'static str,
+    pub speeds: [&'static str; 5],
+    pub best_for_settings: &'static str,
+    pub sound: &'static str,
     pub mute: &'static str,
     pub mute_duck: &'static str,
-    pub levels_header: &'static str,
-    pub table_rows: [&'static str; 5],
-    pub your_score: &'static str,
-    pub best_score: &'static str,
+    pub game_over: &'static str,
+    pub new_best: &'static str,
+    pub previous: &'static str,
+    pub best: &'static str,
+    pub right: &'static str,
+    pub wrong: &'static str,
+    pub play_again: &'static str,
+    pub home: &'static str,
+    pub enter: &'static str,
+    pub esc: &'static str,
+    pub level: &'static str,
+    pub custom: &'static str,
+    pub abandoned: &'static str,
+    pub record_mark: &'static str,
+    pub history: &'static str,
+    pub history_unavailable: &'static str,
+    pub months: [&'static str; 12],
 }
 
 pub static EN: Tr = Tr {
-    fr: false,
-    clefs: ["G key", "F key", "G and F keys", "C 3 key", "C 4 key"],
-    levels: ["Level 1", "Level 2", "Level 3", "Level 4", "Level 5"],
+    clefs: ["G clef", "F clef", "G and F clefs"],
     score: "Score",
-    settings: "Settings",
-    big_buttons: "Big buttons",
+    clef_label: "Clef",
+    presets: "Presets",
+    notes_label: "Notes",
+    notes_count: "notes",
+    interval_label: "Interval between notes",
+    stepwise: "stepwise",
+    leaps: "big leaps",
+    intervals: ["second", "third", "fourth", "fifth", "sixth", "seventh", "octave"],
+    duration_label: "Duration",
+    speed_label: "Speed",
+    speeds: ["very slow", "slow", "normal", "fast", "very fast"],
+    best_for_settings: "Best for these settings",
+    sound: "Sound",
     mute: "Mute",
     mute_duck: "Mute the duck",
-    levels_header: "Levels",
-    table_rows: ["G key", "F key", "G and F keys", "C 3 key", "C 4 key"],
-    your_score: "Your score",
-    best_score: "This is your best score",
+    game_over: "Game over",
+    new_best: "New best!",
+    previous: "previous:",
+    best: "Best:",
+    right: "right",
+    wrong: "wrong",
+    play_again: "Play again",
+    home: "Home",
+    enter: "Enter",
+    esc: "Esc",
+    level: "Level",
+    custom: "custom",
+    abandoned: "abandoned",
+    record_mark: "★ best",
+    history: "History",
+    history_unavailable: "History unavailable",
+    months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
 };
 
-pub static FR: Tr = Tr {
-    fr: true,
-    clefs: ["Clef de Sol", "Clef de Fa", "Clefs de Sol et Fa", "Clef d'Ut 3", "Clef d'Ut 4"],
-    levels: ["Niveau 1", "Niveau 2", "Niveau 3", "Niveau 4", "Niveau 5"],
-    score: "Score",
-    settings: "Réglages",
-    big_buttons: "Grands boutons",
-    mute: "Muet",
-    mute_duck: "Faire taire le canard",
-    levels_header: "Niveaux",
-    table_rows: ["Clef de Sol", "Clef de Fa", "Sol et Fa", "Clef d'Ut 3", "Clef d'Ut 4"],
-    your_score: "Votre score",
-    best_score: "C'est votre meilleur score",
-};
-
-/// Texts for the user's locale: French when the first set variable starts with "fr", else English.
 pub fn current() -> &'static Tr {
-    let lang = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|var| std::env::var(var).ok())
-        .find(|value| !value.is_empty())
-        .unwrap_or_default();
-    if lang.starts_with("fr") { &FR } else { &EN }
+    &EN
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_names_clefs_not_keys() {
+        assert!(EN.clefs.iter().all(|c| !c.contains("key")));
+        assert_eq!(EN.clefs[0], "G clef");
+    }
 }
