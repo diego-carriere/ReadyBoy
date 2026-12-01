@@ -150,7 +150,7 @@ buttons stuck to the bottom and centred: x0 = (W − 7·btn)/2
 - If `notesMode` is missing: 0 when the language is French, 1 otherwise. This is the only deliberate difference from the original: it took a different default for the buttons and for the checkbox.
 
 ### Texts
-Language: the first non-empty of LC_ALL, LC_MESSAGES, LANG. Starts with "fr" → French; otherwise English. (The French table has since been removed from the project: the interface is English only.)
+Language: English only. (The original chose from LC_ALL, LC_MESSAGES, LANG; the interface has since become English only.)
 
 | Element | EN |
 |---|---|
@@ -341,7 +341,7 @@ fn tmp(name: &str) -> PathBuf {
   - choose a key and a level, click GO!, relaunch the app → the choices are kept;
   - tick the 4 settings, OK, relaunch → they are still ticked;
   - `cat ~/.config/solfaread/prefs` shows the keys;
-  - `LANG=en_US.UTF-8 cargo run` then `LANG=fr_FR.UTF-8 cargo run` → texts in English then in French;
+  - the texts are in English;
   - the score table only shows 0s.
 
 ### Task 6: Game — layout and staff drawing

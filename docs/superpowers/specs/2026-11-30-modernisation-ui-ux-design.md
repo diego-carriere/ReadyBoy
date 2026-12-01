@@ -1,7 +1,7 @@
 # Modernising SolfaRead's interface and experience — Design
 
 Date: 2026-11-30. Status: to be validated.
-Mockups: [game screen](2026-11-30-modernisation-mockups/game.png), [start and end of game](2026-11-30-modernisation-mockups/start-and-end.png).
+Mockups: [game screen](2026-11-30-modernisation-mockups/game.png), [start and end of game](2026-11-30-modernisation-mockups/start-and-end.png) (screenshots of the implemented game, which replaced the original hand-made mockups).
 
 ## Intent
 
