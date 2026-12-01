@@ -1,55 +1,55 @@
-# Revue de code : logique de jeu et écrans
+# Code review: game logic and screens
 
-Date : 2026-11-30. Commit revu : `16fcba8`. Rapports liés : [audit](2026-11-30-audit.md), [revue de sécurité](2026-11-30-revue-securite.md).
+Date: 2026-11-30. Reviewed commit: `16fcba8`. Related reports: [audit](2026-11-30-audit.md), [security review](2026-11-30-security-review.md).
 
-## Contexte
+## Context
 
-Revue de `src/game.rs` et `src/main.rs` (commande `/code-review high`), limitée aux bugs probables, chacun avec un scénario concret. Elle respecte les règles du CLAUDE.md : constantes copiées de l'APK intouchables, un seul clic traité par image, boîte de fin qui ignore les clics extérieurs.
-Chaque point a ensuite été revérifié dans le code et dans le plan (`docs/superpowers/plans/2026-11-30-solfaread-linux.md`). Le verdict de cette seconde lecture figure en tête de chaque point.
+Review of `src/game.rs` and `src/main.rs` (command `/code-review high`), limited to likely bugs, each with a concrete scenario. It respects the rules of CLAUDE.md: constants copied from the APK untouchable, a single click handled per frame, end box that ignores outside clicks.
+Each point was then rechecked in the code and in the plan (`docs/superpowers/plans/2026-11-30-solfaread-linux.md`). The verdict of this second reading is at the top of each point.
 
-## Règles du CLAUDE.md : respectées
+## CLAUDE.md rules: respected
 
-- **Constantes de l'APK :** `BASES`, `RANGES`, durées, vitesse, `START_X`, rectangles de l'atlas et couleurs correspondent mot pour mot au plan.
-- **Un clic par image :** `press` écrase le clic précédent et `apply_key` le consomme avec `take()`.
-- **Boîte de fin :** elle est appelée avec `outside_cancels = false`, et le test `end_dialog_ignores_clicks_outside` le vérifie.
+- **APK constants:** `BASES`, `RANGES`, durations, speed, `START_X`, atlas rectangles and colours match the plan word for word.
+- **One click per frame:** `press` overwrites the previous click and `apply_key` consumes it with `take()`.
+- **End box:** it is called with `outside_cancels = false`, and the test `end_dialog_ignores_clicks_outside` checks it.
 
-L'ordre des appels dans une image, le placement des notes, les lignes supplémentaires, la mise en page et la sauvegarde des scores suivent aussi le plan.
+The order of calls within a frame, the placement of notes, ledger lines, the layout and the saving of scores also follow the plan.
 
-## Points signalés
+## Points raised
 
-### 1. Fenêtre étroite : aucune note pendant 2 minutes (`src/game.rs:119`)
+### 1. Narrow window: no note for 2 minutes (`src/game.rs:119`)
 
-**Gravité donnée par la revue :** importante. **Verdict :** confirmé.
+**Severity given by the review:** important. **Verdict:** confirmed.
 
-- **Problème :** `Metronom::new` calcule `len = end - start`, avec `end = w / ratio`. Quand la largeur visible est au plus `START_X` (85 unités), `len` est nul ou négatif. La vitesse devient négative (ou infinie) et `offset` augmente : les notes partent vers la droite et restent hors de l'écran.
-- **Scénario :** fenêtre de 220×720 (colonne étroite d'un gestionnaire de fenêtres en mosaïque). `layout` donne un `ratio` d'environ 2,77, donc `view_w` ≈ 79 < 85 et `len` ≈ -6. `visible()` ne produit aucune note, `current` reste à -1, chaque clic est ignoré, et la partie finit sur « Votre score : 0 ». Entre 85 et environ 130 unités, la partie reste jouable, mais avec une seule note visible.
-- **Correctif :** limiter `ratio` à `w / (START_X + SPACING)` pour garder `view_w ≥ 130` unités ; la portée s'affiche alors un peu plus petite dans les fenêtres très étroites.
-- **Attention :** le correctif de secours proposé par la revue, « protéger `len <= 0` dans `Metronom` », ne suffit pas. `update` ramène `pos` à `START_X` puis force `dt = 0` : les notes resteraient figées hors de l'écran.
-- **Fidélité :** l'Android d'origine était sans doute verrouillé en paysage ; ce cas n'y existait pas.
+- **Problem:** `Metronom::new` computes `len = end - start`, with `end = w / ratio`. When the visible width is at most `START_X` (85 units), `len` is zero or negative. The speed becomes negative (or infinite) and `offset` increases: the notes go off to the right and stay off screen.
+- **Scenario:** a 220×720 window (narrow column of a tiling window manager). `layout` gives a `ratio` of about 2.77, so `view_w` ≈ 79 < 85 and `len` ≈ -6. `visible()` produces no note, `current` stays at -1, every click is ignored, and the game ends on "Your score: 0". Between 85 and about 130 units, the game stays playable, but with a single visible note.
+- **Fix:** limit `ratio` to `w / (START_X + SPACING)` to keep `view_w ≥ 130` units; the staff is then drawn a bit smaller in very narrow windows.
+- **Warning:** the fallback fix proposed by the review, "guard `len <= 0` in `Metronom`", is not enough. `update` brings `pos` back to `START_X` then forces `dt = 0`: the notes would stay frozen off screen.
+- **Faithfulness:** the original Android app was probably locked to landscape; this case did not exist there.
 
-### 2. Le menu d'accueil disparaît sous le dialogue des réglages (`src/main.rs:394`)
+### 2. The start menu disappears under the settings dialog (`src/main.rs:394`)
 
-**Gravité donnée par la revue :** mineure. **Verdict :** pas un bug.
+**Severity given by the review:** minor. **Verdict:** not a bug.
 
-- **Constat de la revue :** quand le dialogue est ouvert, `start_screen` le dessine puis fait `return None` avant de dessiner les listes et les boutons. Seul le titre reste visible sous le fond assombri.
-- **Pourquoi ce n'est pas un bug :** le plan l'impose noir sur blanc (tâche 5, étape 3) : « Les widgets de l'accueil ne sont pas dessinés tant qu'il est ouvert ». On peut discuter la fidélité à l'Android d'origine, qui laissait l'activité visible sous le dialogue, mais le plan a déjà tranché.
+- **Finding of the review:** when the dialog is open, `start_screen` draws it then does `return None` before drawing the lists and buttons. Only the title stays visible under the dimmed background.
+- **Why it is not a bug:** the plan requires it in black and white (task 5, step 3): "The start screen widgets are not drawn while it is open". Faithfulness to the original Android app, which left the activity visible under the dialog, can be discussed, but the plan has already decided.
 
-### 3. Fermer la fenêtre sur la boîte de fin perd un nouveau record (`src/main.rs:531`)
+### 3. Closing the window on the end box loses a new best score (`src/main.rs:531`)
 
-**Gravité donnée par la revue :** mineure. **Verdict :** confirmé. Ce point manquait dans l'audit.
+**Severity given by the review:** minor. **Verdict:** confirmed. This point was missing from the audit.
 
-- **Problème :** le score n'est écrit dans les préférences qu'au moment où la boîte renvoie un résultat (OK ou Échap). Fermer la fenêtre par le gestionnaire de fenêtres quitte la boucle sans rien enregistrer.
-- **Scénario :** partie terminée avec 42 points, ancien record 30. La boîte « C'est votre meilleur score » s'affiche ; on ferme la fenêtre avec la croix ou Alt+F4. Au lancement suivant, le tableau affiche toujours 30.
-- **Correctif :** enregistrer le meilleur score dès que `tick()` renvoie vrai (fin de partie), et retirer l'enregistrement de la fermeture de la boîte. OK et Échap enregistrent déjà tous les deux, donc le résultat est le même dans tous les cas, fermeture comprise. Le titre de la boîte ne change pas : il compare à `g.best`, lu au début de la partie.
+- **Problem:** the score is only written to the preferences when the box returns a result (OK or Esc). Closing the window with the window manager leaves the loop without saving anything.
+- **Scenario:** game over with 42 points, previous best 30. The "This is your best score" box is shown; the window is closed with the cross or Alt+F4. At the next launch, the table still shows 30.
+- **Fix:** save the best score as soon as `tick()` returns true (end of game), and remove the saving from the box closing. OK and Esc both already save, so the result is the same in all cases, closing included. The box title does not change: it compares with `g.best`, read at the start of the game.
 
-### 4. Espace de 2 dp entre les cellules du tableau des scores (`src/main.rs:471`)
+### 4. Gap of 2 dp between the cells of the score table (`src/main.rs:471`)
 
-**Gravité donnée par la revue :** mineure. **Verdict :** incertain, purement visuel.
+**Severity given by the review:** minor. **Verdict:** uncertain, purely visual.
 
-- **Constat de la revue :** chaque cellule est rétrécie de `margin = 1 dp` de chaque côté, donc deux cellules voisines sont à 2 dp l'une de l'autre, alors que le plan dit « 1 dp d'espace entre les cellules ». Écart : environ 1,8 px en 1280×720.
-- **Pourquoi c'est incertain :** si l'original mettait `layout_margin="1dp"` sur chaque cellule, ce qui est l'usage habituel sous Android, l'écart y était aussi de 2 dp (les marges voisines s'additionnent) et le code est fidèle. Il faudrait lire le layout XML de l'APK pour trancher.
-- **Correctif si l'écart est confirmé :** `margin = 0.5 * dp`.
+- **Finding of the review:** each cell is shrunk by `margin = 1 dp` on each side, so two neighbouring cells are 2 dp apart, whereas the plan says "1 dp of space between cells". Difference: about 1.8 px at 1280×720.
+- **Why it is uncertain:** if the original put `layout_margin="1dp"` on each cell, which is the usual practice on Android, the gap there was also 2 dp (neighbouring margins add up) and the code is faithful. The APK's XML layout would have to be read to decide.
+- **Fix if the difference is confirmed:** `margin = 0.5 * dp`.
 
-## Non vérifié
+## Not checked
 
-Ni la revue ni la seconde lecture n'ont lancé l'application ou `cargo test` : tout vient de la lecture du code, du plan et des sources de macroquad.
+Neither the review nor the second reading ran the application or `cargo test`: everything comes from reading the code, the plan and the macroquad sources.
