@@ -7,9 +7,9 @@ notes scroll along the staff and you click their names as fast as possible for a
 
 - G clef, F clef, or both (grand staff); five preset levels per clef.
 - Free choice of notes: drag the lowest and the highest note on the staff.
-- Three sliders: interval between notes, duration (30 s to 5 min) and speed.
+- Four sliders: interval between notes, duration (30 s to 5 min), speed, and a metronome click (off, or 40 to 200 BPM) heard during the game.
 - A best score for each combination of settings, and a history of games.
-- Sound: muted, or only the "duck" played on wrong answers.
+- Sound: muted, or only the "duck" played on wrong answers; note and metronome volumes.
 - Voice answers: say the note name in French ("do", "ré", "mi", "fa", "sol", "la", "si") instead of clicking it.
 
 ## Build, run, test

@@ -19,7 +19,7 @@ use db::{Db, GameRecord, HistoryRow};
 use game::{Answer, Game, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
 use staff::draw_zone;
-use start::{Start, start_screen};
+use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
 use voice::Voice;
 
@@ -93,6 +93,12 @@ struct Assets {
     fonts: Fonts,
     sounds: Vec<Sound>,
     last: Option<usize>,
+    /// Volume of the answer sounds (notes and duck).
+    volume: f32,
+    /// One looped beat per tempo of `TEMPOS`, apart from `sounds` so that no answer cuts it.
+    clicks: Vec<Sound>,
+    /// The click playing, as an index in `clicks`.
+    ticking: Option<usize>,
 }
 
 impl Assets {
@@ -101,7 +107,7 @@ impl Assets {
         if let Some(last) = self.last {
             stop_sound(&self.sounds[last]);
         }
-        play_sound(&self.sounds[i], PlaySoundParams { looped: false, volume: 0.5 });
+        play_sound(&self.sounds[i], PlaySoundParams { looped: false, volume: self.volume });
         self.last = Some(i);
     }
 }
@@ -268,6 +274,32 @@ fn sound_to_play(right: bool, n: u8, mute: bool, mute_duck: bool) -> Option<usiz
     }
 }
 
+/// Sample rate of the click: quad-snd's own, so it plays the beat at its exact length, not resampled.
+const CLICK_RATE: u32 = 44_100;
+
+/// One beat at `bpm`: a short decaying 2 kHz tick, then silence. Looped, it ticks at an exact tempo.
+fn click_wav(bpm: i64) -> Vec<u8> {
+    let len = (f64::from(CLICK_RATE) * 60.0 / bpm.max(1) as f64).round() as usize;
+    let pcm: Vec<i16> = (0..len)
+        .map(|i| {
+            let t = i as f64 / f64::from(CLICK_RATE);
+            if t >= 0.04 { return 0; }
+            (0.8 * f64::from(i16::MAX) * (std::f64::consts::TAU * 2000.0 * t).sin() * (-t / 0.008).exp()) as i16
+        })
+        .collect();
+    voice::wav_bytes(&pcm, CLICK_RATE)
+}
+
+/// Index in `TEMPOS` of the click to loop: only in a running game, with the sound on and a tempo set.
+fn metronome_to_play(running: bool, mute: bool, bpm: Option<i64>) -> Option<usize> {
+    (running && !mute).then(|| tempo_index(bpm.unwrap_or(0)).checked_sub(1)).flatten()
+}
+
+/// A volume setting stored in percent (default 50, today's original 0.5), as 0.0..=1.0.
+fn volume(db: &Db, key: &str) -> f32 {
+    db.setting(key).unwrap_or(50).clamp(0, 100) as f32 / 100.0
+}
+
 /// Score, time bar (red in the last seconds) and remaining time.
 fn top_bar(f: &Fonts, tr: &Tr, g: &Game, r: Rect, u: f32) {
     let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
@@ -381,6 +413,10 @@ async fn main() {
     for bytes in SOUNDS {
         sounds.push(load_sound_from_bytes(bytes).await.expect("embedded sound"));
     }
+    let mut clicks = Vec::new();
+    for bpm in TEMPOS {
+        clicks.push(load_sound_from_bytes(&click_wav(bpm)).await.expect("generated click"));
+    }
     let mut a = Assets {
         fonts: Fonts {
             regular: font(include_bytes!("../assets/AtkinsonHyperlegible-Regular.ttf")),
@@ -389,6 +425,9 @@ async fn main() {
         },
         sounds,
         last: None,
+        volume: 0.5,
+        clicks,
+        ticking: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "record") {
@@ -396,7 +435,7 @@ async fn main() {
     }
     let tr = i18n::current();
     let db = Db::open();
-    let mut start = Start::new(db.load_settings());
+    let mut start = Start::new(db.load_settings(), tempo_index(db.setting("metronome").unwrap_or(0)));
     let mut screen = Screen::Start;
     let mut last_size = vec2(screen_width(), screen_height());
     let mut voice: Option<Voice> = None;
@@ -409,6 +448,17 @@ async fn main() {
             v.set_listening(listens(&screen));
         }
         let voiced = voice.as_mut().and_then(Voice::update);
+        a.volume = volume(&db, "note_volume");
+        let tick = metronome_to_play(listens(&screen), db.flag("mute"), db.setting("metronome"));
+        if tick != a.ticking {
+            if let Some(i) = a.ticking {
+                stop_sound(&a.clicks[i]);
+            }
+            if let Some(i) = tick {
+                play_sound(&a.clicks[i], PlaySoundParams { looped: true, volume: volume(&db, "metronome_volume") });
+            }
+            a.ticking = tick;
+        }
         if is_mouse_button_pressed(MouseButton::Left) {
             PRESS.set(mouse_position().into());
         }
@@ -496,6 +546,40 @@ mod tests {
         assert_eq!(sound_to_play(false, 16, false, true), None);
         assert_eq!(sound_to_play(true, 16, true, false), None);
         assert_eq!(sound_to_play(false, 16, true, false), None);
+    }
+
+    #[test]
+    fn click_is_one_beat_long() {
+        let w = click_wav(120);
+        assert_eq!((&w[0..4], &w[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 44_100);
+        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 2 * 22_050);
+        assert_eq!(w.len(), 44 + 2 * 22_050);
+        let sample = |i: usize| i16::from_le_bytes([w[44 + 2 * i], w[45 + 2 * i]]);
+        assert!((0..441).any(|i| sample(i).unsigned_abs() > 10_000));
+        assert!((22_050 - 4410..22_050).all(|i| sample(i) == 0));
+        assert_eq!(click_wav(110).len(), 44 + 2 * 24_055); // 2_646_000 / 110 = 24054.55, rounded
+    }
+
+    #[test]
+    fn metronome_ticks_only_in_a_running_unmuted_game() {
+        assert_eq!(metronome_to_play(true, false, Some(120)), Some(8));
+        assert_eq!(metronome_to_play(true, false, Some(0)), None);
+        assert_eq!(metronome_to_play(true, false, None), None);
+        assert_eq!(metronome_to_play(true, true, Some(120)), None);
+        assert_eq!(metronome_to_play(false, false, Some(120)), None);
+    }
+
+    #[test]
+    fn volume_is_clamped() {
+        let db = Db::disabled();
+        assert_eq!(volume(&db, "note_volume"), 0.5);
+        db.set_setting("note_volume", 30);
+        assert_eq!(volume(&db, "note_volume"), 0.3);
+        db.set_setting("note_volume", 300);
+        assert_eq!(volume(&db, "note_volume"), 1.0);
+        db.set_setting("note_volume", -5);
+        assert_eq!(volume(&db, "note_volume"), 0.0);
     }
 
     #[test]

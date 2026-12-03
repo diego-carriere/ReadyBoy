@@ -20,7 +20,7 @@ The current port faithfully reproduces SolfaRead v1.2 (Android). This overhaul t
 ## Non-goals (for this time)
 
 - Statistics screens, charts and the game that adapts to weak points. These are future features: only the storage is prepared.
-- The metronome: a future feature, only the scrolling is isolated so that it can be replaced.
+- The metronome mode (an imposed tempo replacing the scrolling): a future feature, only the scrolling is isolated so that it can be replaced. A plain metronome click, which changes no rule, was added since: `2026-12-03-metronome-and-volumes-design.md`.
 - Voice recognition (`tickets.md`), goals or challenges, full keyboard navigation in the menus (Tab, arrows), and distribution as a package.
 
 ## Anti-goals (what would make the overhaul fail even if it works)
@@ -109,10 +109,11 @@ See `start-and-end.png` and `game.png`.
 - **Notes:** a paper strip with the clef's staff. All the possible notes are drawn on it as a rising scale, on a light amber background. The lowest and the highest are in amber and are dragged with the mouse (one note at a time, natural notes only). You cannot go below 2 notes.
   - As soon as the notes no longer match a preset, no preset is selected. Conversely, notes that exactly match a preset select it.
   - In G + F, the strip shows both staves, with the same two handles.
-- **Three sliders:**
+- **Four sliders:**
   - "Interval between notes", from "stepwise" to "big leaps", with the interval shown (second … octave);
   - "Duration", shown as `m:ss` or in minutes;
-  - "Speed", from "very slow" to "very fast".
+  - "Speed", from "very slow" to "very fast";
+  - "Metronome", from "off" to "200 BPM" (off, then 40 to 200 BPM by 10): a click heard during the game, with no effect on the rules or the best scores.
 - At the bottom: "Best for these settings N", or a dash if there is none, and a big "GO!" button marked "Enter".
 - The last settings are remembered: saved in the database on clicking GO, read back at startup. Esc quits the app.
 
@@ -140,7 +141,7 @@ Nov 30 21:30   F clef · Level 1          2 min   –    abandoned
 Nov 29 18:05   G and F clefs · custom    1 min   17
 ```
 
-**Sound:** a small dialog window with three checkboxes, "Mute", "Mute the duck" and "Voice answers" (on by default; it reads "Voice answers (unavailable)" when the speech engine cannot start, for example with no model or no microphone). OK saves; Esc or a click outside the window cancels.
+**Sound:** a small dialog window with three checkboxes, "Mute", "Mute the duck" and "Voice answers" (on by default; it reads "Voice answers (unavailable)" when the speech engine cannot start, for example with no model or no microphone), then two sliders, "Note volume" and "Metronome volume", from 0 % to 100 % by 10 % (50 % by default), greyed and locked while "Mute" is ticked. OK saves; Esc or a click outside the window cancels.
 
 ### Keyboard and mouse
 
@@ -149,7 +150,7 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
 - **Esc:** abandons a game, goes back to the start screen from the end of game or the history, cancels a dialog window, and quits from the start screen.
 - The rule "a single answer per frame, the last one wins" applies to keys as well as clicks: both call `Game::press`.
 - **Note buttons:** they react to the **press**, mouse down or key down, to reduce the delay. **Menus:** they react to the release, only if the press started on the same widget (audit, point 8).
-- The sound does not change: one sound at a time, volume 0.5, the note played on a right answer, the duck on a wrong one.
+- The sound does not change: one sound at a time, the note played on a right answer, the duck on a wrong one. Both play at the "Note volume" (50 % by default, the original 0.5; see `2026-12-03-metronome-and-volumes-design.md`).
 
 ### Game rules
 
@@ -206,7 +207,7 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
     PRIMARY KEY (game_id, seq)
   );
   ```
-- **Settings in the database** (`settings`): the last clef, the notes (lowest and highest), the interval, the duration, the speed, `mute`, `mute_duck` and `voice`. A missing or unreadable value takes its default: G, Level 1, third, 2 min, normal, sound on, voice answers on.
+- **Settings in the database** (`settings`): the last clef, the notes (lowest and highest), the interval, the duration, the speed, `metronome` (BPM, 0 = off), `mute`, `mute_duck`, `voice`, `note_volume` and `metronome_volume` (percent). A missing or unreadable value takes its default: G, Level 1, third, 2 min, normal, metronome off, sound on, voice answers on, volumes 50 %.
 - **Writing:** each game is written in one transaction when it ends or is abandoned. A crash during a game only loses that game. A game abandoned with no answer at all is not saved. The current note with no answer when the time runs out is not saved.
 - **Abandoned games:** kept with `finished = 0`. They are excluded from the best scores, but their answers will serve the future statistics.
 - **History dates:** compute them in local time with SQLite, for example `strftime('%m %d %H:%M', started_at, 'unixepoch', 'localtime')`, then show the month name from a table. This avoids a date-handling dependency.
@@ -276,7 +277,7 @@ All tests stay headless.
 ## Prepared for later
 
 - **Chronological statistics and the game that insists on weak points:** the `answers` table (note, right or wrong, response time) joined to `games.started_at` is enough. Adding tables or columns will go through a migration (`user_version` 2).
-- **Metronome:** the scrolling is isolated, and new settings will be added by migration. The `answers.key` column already accepts `NULL` for missed notes, which an imposed tempo will produce.
+- **Metronome:** the scrolling is isolated, and new settings will be added by migration. The `answers.key` column already accepts `NULL` for missed notes, which an imposed tempo will produce. The plain metronome click (setting `metronome`) is separate and stays when this mode comes.
 
 ## Risks to check early
 

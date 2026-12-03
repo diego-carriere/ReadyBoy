@@ -1,4 +1,4 @@
-//! The start screen: clef, presets, note range with draggable ends, three sliders, best score and GO.
+//! The start screen: clef, presets, note range with draggable ends, four sliders, best score and GO.
 
 use macroquad::prelude::*;
 
@@ -20,15 +20,18 @@ pub struct Start {
     pub settings: Settings,
     /// The end being dragged and the settings before the drag, to restore on Escape.
     drag: Option<(End, Settings)>,
-    /// The Sound window when open: (mute, mute the duck, voice answers).
-    sound: Option<[bool; 3]>,
+    /// The Sound window when open: (mute, mute the duck, voice answers), then the note and metronome volumes
+    /// as slider steps 0..=10.
+    sound: Option<([bool; 3], [usize; 2])>,
     /// Best score for these settings, recomputed only when the settings change.
     best: Option<(Settings, Option<i32>)>,
+    /// Metronome slider step: 0 = off, `k` = `TEMPOS[k - 1]`. Not part of `Settings`: best scores ignore it.
+    metronome: usize,
 }
 
 impl Start {
-    pub fn new(settings: Settings) -> Start {
-        Start { settings, drag: None, sound: None, best: None }
+    pub fn new(settings: Settings, metronome: usize) -> Start {
+        Start { settings, drag: None, sound: None, best: None, metronome }
     }
 
     fn best(&mut self, db: &Db) -> Option<i32> {
@@ -42,6 +45,9 @@ impl Start {
         }
     }
 }
+
+/// Setting keys of the note and metronome volumes, in percent.
+const VOLUMES: [&str; 2] = ["note_volume", "metronome_volume"];
 
 /// Moves one end of the range to note `n`, keeping `low < high` inside the clef's span.
 pub fn drag_to(s: Settings, end: End, n: u8) -> Settings {
@@ -60,6 +66,24 @@ pub fn interval_name(tr: &Tr, interval: u8) -> &'static str {
 /// Index in `SPEEDS` of the speed nearest to `max_speed`.
 pub fn speed_index(max_speed: i32) -> usize {
     (0..SPEEDS.len()).min_by_key(|&i| SPEEDS[i].abs_diff(max_speed)).unwrap_or(2)
+}
+
+/// Metronome tempos in BPM; the slider's step 0 is "off", step `k` is `TEMPOS[k - 1]`.
+pub const TEMPOS: [i64; 17] = [40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
+
+/// Slider step of a stored tempo: 0 (off) for 0 or less, else the nearest tempo.
+pub fn tempo_index(bpm: i64) -> usize {
+    if bpm <= 0 {
+        return 0;
+    }
+    1 + (0..TEMPOS.len()).min_by_key(|&i| TEMPOS[i].abs_diff(bpm)).unwrap_or(0)
+}
+
+pub fn tempo_label(tr: &Tr, index: usize) -> String {
+    match index.checked_sub(1).and_then(|k| TEMPOS.get(k)) {
+        Some(bpm) => format!("{bpm} BPM"),
+        None => tr.off.into(),
+    }
 }
 
 /// Durations go from 30 s to 5 min by 30 s.
@@ -108,7 +132,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
                 next = Some(Screen::History { rows, scroll: 0.0 });
             } else {
-                st.sound = Some([db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true)]);
+                let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true)];
+                st.sound = Some((flags, VOLUMES.map(|k| (crate::volume(db, k) * 10.0).round() as usize)));
             }
         }
     }
@@ -154,7 +179,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
     draw_ambitus(f, band, &st.settings, ratio);
 
-    let colw = (cw - 64.0 * u) / 3.0;
+    let colw = (cw - 3.0 * 32.0 * u) / 4.0;
     let col = |i: f32| Rect::new(x0 + i * (colw + 32.0 * u), 520.0 * u, colw, 70.0 * u);
     let s = st.settings;
     let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
@@ -163,6 +188,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     slider(f, m, col(1.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
     let mut speed = speed_index(s.max_speed);
     slider(f, m, col(2.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+    slider(f, m, col(3.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
 
     let go = Rect::new(x0 + cw - 170.0 * u, 614.0 * u, 170.0 * u, 62.0 * u);
@@ -175,23 +201,37 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let enter = !sound_open && st.drag.is_none() && enter_pressed();
     if button_hint(f, m, go, "GO!", tr.enter, 28.0 * u, true) || enter {
         db.save_settings(&st.settings);
+        db.set_setting("metronome", st.metronome.checked_sub(1).map_or(0, |k| TEMPOS[k]));
         // The finished game may set a new record.
         st.best = None;
         next = Some(Screen::Game(Box::new(new_game(db, st.settings))));
     }
 
-    if sound_open && let Some(flags) = &mut st.sound {
+    if sound_open && let Some((flags, volumes)) = &mut st.sound {
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
-        let (area, result) = dialog(f, live, tr.sound, row * 3.0, fs, u, true);
+        let (area, result) = dialog(f, live, tr.sound, row * 3.0 + 140.0 * u, fs, u, true);
         let voice_label = if matches!(voice, Some(VoiceState::Unavailable(_))) { tr.voice_unavailable } else { tr.voice };
         for (i, label) in [tr.mute, tr.mute_duck, voice_label].into_iter().enumerate() {
             checkbox(f, live, Rect::new(area.x, area.y + i as f32 * row, area.w, row), label, &mut flags[i], fs);
+        }
+        // Mute silences every sound: its volumes are greyed and locked.
+        let muted = flags[0];
+        for (i, label) in [tr.note_volume, tr.metronome_volume].into_iter().enumerate() {
+            let r = Rect::new(area.x, area.y + row * 3.0 + i as f32 * 70.0 * u, area.w, 62.0 * u);
+            let v = &mut volumes[i];
+            slider(f, if muted { Mouse::NONE } else { live }, r, label, &format!("{}%", *v * 10), ("0%", "100%"), 11, v, u);
+            if muted {
+                draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.6, ..SURFACE });
+            }
         }
         if result == Some(true) {
             db.set_setting("mute", flags[0].into());
             db.set_setting("mute_duck", flags[1].into());
             db.set_setting("voice", flags[2].into());
+            for (k, v) in VOLUMES.into_iter().zip(*volumes) {
+                db.set_setting(k, v as i64 * 10);
+            }
         }
         if result.is_some() {
             st.sound = None;
@@ -213,6 +253,19 @@ mod tests {
         assert_eq!(drag_to(s, End::High, 40), Settings { high: 32, ..s });
         assert_eq!(drag_to(s, End::Low, 13).preset(), None);
         assert_eq!(drag_to(Settings { low: 13, ..s }, End::Low, 16).preset(), Some(0));
+    }
+
+    #[test]
+    fn tempo_index_snaps() {
+        assert_eq!(tempo_index(0), 0);
+        assert_eq!(tempo_index(-3), 0);
+        assert_eq!(tempo_index(120), 9);
+        assert_eq!(tempo_index(124), 9);
+        assert_eq!(tempo_index(126), 10);
+        assert_eq!(tempo_index(9999), 17);
+        assert!((1..=17).all(|k| tempo_index(TEMPOS[k - 1]) == k));
+        assert_eq!(tempo_label(&i18n::EN, 0), "off");
+        assert_eq!(tempo_label(&i18n::EN, 9), "120 BPM");
     }
 
     #[test]

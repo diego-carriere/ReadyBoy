@@ -288,6 +288,11 @@ pub(crate) const NAMES: [&str; 7] = ["do", "re", "mi", "fa", "sol", "la", "si"];
 
 /// Writes a 16 kHz mono 16-bit PCM WAV file, as `read_wav` reads.
 pub(crate) fn write_wav(path: &Path, pcm: &[i16]) -> std::io::Result<()> {
+    std::fs::write(path, wav_bytes(pcm, RATE))
+}
+
+/// A mono 16-bit PCM WAV file at `rate` Hz.
+pub(crate) fn wav_bytes(pcm: &[i16], rate: u32) -> Vec<u8> {
     let data: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     let mut b = Vec::new();
     b.extend(b"RIFF");
@@ -296,14 +301,14 @@ pub(crate) fn write_wav(path: &Path, pcm: &[i16]) -> std::io::Result<()> {
     b.extend(16u32.to_le_bytes());
     b.extend(1u16.to_le_bytes()); // PCM
     b.extend(1u16.to_le_bytes()); // mono
-    b.extend(RATE.to_le_bytes());
-    b.extend((RATE * 2).to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * 2).to_le_bytes());
     b.extend(2u16.to_le_bytes());
     b.extend(16u16.to_le_bytes());
     b.extend(b"data");
     b.extend((data.len() as u32).to_le_bytes());
     b.extend(data);
-    std::fs::write(path, b)
+    b
 }
 
 /// Reads a 16 kHz mono 16-bit PCM WAV file.
