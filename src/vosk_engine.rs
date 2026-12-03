@@ -296,11 +296,122 @@ mod tests {
     #[test]
     #[ignore]
     fn corpus_meets_the_criteria() {
-        let s = voice::score(&mut *load().unwrap(), &corpus_dir());
+        let mut engine = load().unwrap(); // loading draws from rand() too
+        unsafe { srand(1) }; // a fresh process's seed, so the score does not depend on other tests
+        let s = voice::score(&mut *engine, &corpus_dir());
         println!("{s}");
         assert!(s.correct * 100 >= s.total * 90, "accuracy below 90 %");
         assert_eq!(s.noise_fp, 0);
         assert!(s.median_delay_ms.unwrap() <= 200);
         assert!(s.feed_ms_p99 <= 20.0 * REDECODE_EVERY as f64, "decoding cannot keep up");
+    }
+
+    /// Like `decode`, but keeps every word with its confidence. The first note word is what
+    /// `decode` returns, since it takes the first result that names a note.
+    fn decode_words(rec: &mut Recognizer, window: &[i16]) -> Vec<(String, f32)> {
+        let mut words = Vec::new();
+        let mut take = |r: CompleteResult| words.extend(r.single().into_iter().flat_map(|s| s.result).map(|w| (w.word.to_owned(), w.conf)));
+        for c in window.chunks(CHUNK) {
+            if let Ok(DecodingState::Finalized) = rec.accept_waveform(c) {
+                take(rec.result());
+            }
+        }
+        take(rec.final_result());
+        words
+    }
+
+    fn first_note(words: &[(String, f32)]) -> Option<usize> {
+        words.iter().find_map(|(w, _)| GRAMMAR[..7].iter().position(|g| g == w))
+    }
+
+    fn show(note: Option<usize>, words: &[(String, f32)]) -> String {
+        let ws: Vec<_> = words.iter().map(|(w, c)| format!("{w} {c:.2}")).collect();
+        format!("{:<4} [{}]", note.map_or("-", |n| voice::NAMES[n]), ws.join(", "))
+    }
+
+    unsafe extern "C" {
+        /// Kaldi dithers every frame (`dither` defaults to 1.0) from libc's global `rand()`.
+        fn srand(seed: u32);
+    }
+
+    /// For each corpus clip: every decode `GrowingWindow` makes (window length, note, words with
+    /// confidence), its decision, and the note from decoding the whole clip at once. Replays the
+    /// corpus exactly as `voice::score` does, from the same `rand()` seed (1, a fresh process's;
+    /// READYBOY_DITHER_SEED overrides it), and checks both give the same confusion matrix.
+    /// `cargo test --release vosk_engine::tests::trace_corpus_decodes -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn trace_corpus_decodes() {
+        let seed = env::var("READYBOY_DITHER_SEED").map_or(1, |s| s.parse().unwrap());
+        let dir = model_path_from(env::var_os("READYBOY_VOSK_MODEL"), env::var_os("XDG_DATA_HOME"), env::var_os("HOME")).unwrap();
+        vosk::set_log_level(LogLevel::Error);
+        let model = Model::new(dir.to_string_lossy()).unwrap();
+        let recognizer = || {
+            let mut rec = Recognizer::new_with_grammar(&model, RATE as f32, &GRAMMAR).unwrap();
+            rec.set_words(true);
+            rec
+        };
+        let (mut rule_rec, mut whole_rec) = (recognizer(), recognizer());
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = log.clone();
+        let mut rule = GrowingWindow::new(move |window: &[i16]| {
+            let words = decode_words(&mut rule_rec, window);
+            let note = first_note(&words);
+            sink.borrow_mut().push((window.len(), note, words));
+            note
+        });
+
+        let corpus = corpus_dir();
+        let mut paths: Vec<_> = std::fs::read_dir(&corpus).unwrap().map(|e| e.unwrap().path()).collect();
+        paths.sort();
+        let clips: Vec<(String, usize, Vec<i16>)> = paths
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+            .filter_map(|p| {
+                let stem = p.file_stem()?.to_str()?;
+                let name = stem.split_once('_')?.0;
+                let said = voice::NAMES.iter().position(|&n| n == name)?;
+                Some((stem.to_owned(), said, voice::read_wav(p)))
+            })
+            .collect();
+
+        // Pass 1, the rule alone, so that no other decode moves the rand() stream.
+        unsafe { srand(seed) };
+        let noise = voice::read_wav(&corpus.join("noise.wav"));
+        for c in noise.as_chunks::<CHUNK>().0.iter().take(CALIBRATION_CHUNKS) {
+            rule.feed(c);
+        }
+        let silence = [0i16; CHUNK];
+        let decided: Vec<_> = clips
+            .iter()
+            .map(|(_, _, pcm)| {
+                let mut decision = None;
+                for c in pcm.as_chunks::<CHUNK>().0.iter().chain(std::iter::repeat_n(&silence, 50)) {
+                    decision = decision.or(rule.feed(c)); // the same 1 s tail as voice::score
+                }
+                (decision, log.borrow_mut().drain(..).collect::<Vec<_>>())
+            })
+            .collect();
+
+        // Pass 2, the whole clips.
+        let mut confusion = [[0; 8]; 7];
+        let (mut rule_ok, mut whole_ok) = (0, 0);
+        for ((stem, said, pcm), (decision, decodes)) in clips.iter().zip(&decided) {
+            let whole_words = decode_words(&mut whole_rec, pcm);
+            let whole = first_note(&whole_words);
+            confusion[*said][decision.unwrap_or(7)] += 1;
+            rule_ok += usize::from(*decision == Some(*said));
+            whole_ok += usize::from(whole == Some(*said));
+            let mark = if *decision == Some(*said) { "  " } else { "!!" };
+            println!("{mark} {stem}: decided {} | whole clip: {}", decision.map_or("-", |n| voice::NAMES[n]), show(whole, &whole_words));
+            for (len, note, words) in decodes {
+                println!("       {:>5} ms: {}", len * 1000 / RATE as usize, show(*note, words));
+            }
+        }
+        println!("seed {seed}: GrowingWindow {rule_ok}/{n}, whole clip {whole_ok}/{n}", n = clips.len());
+        let mut engine = load().unwrap(); // loading draws from rand() too
+        unsafe { srand(seed) };
+        let s = voice::score(&mut *engine, &corpus);
+        assert_eq!(confusion, s.confusion, "the trace does not replay what voice::score measures");
     }
 }

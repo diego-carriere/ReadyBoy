@@ -282,7 +282,7 @@ pub(crate) fn speech_threshold(levels: &mut [f64]) -> f64 {
 
 /// Corpus file names (`sol_03.wav`), in note button order.
 #[cfg(test)]
-const NAMES: [&str; 7] = ["do", "re", "mi", "fa", "sol", "la", "si"];
+pub(crate) const NAMES: [&str; 7] = ["do", "re", "mi", "fa", "sol", "la", "si"];
 
 /// Reads a 16 kHz mono 16-bit PCM WAV file.
 #[cfg(test)]
