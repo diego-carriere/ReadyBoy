@@ -65,8 +65,8 @@ pub struct HistoryRow {
     pub record: bool,
 }
 
-fn warn(msg: impl std::fmt::Display) {
-    let _ = writeln!(std::io::stderr(), "solfaread: {msg}");
+pub(crate) fn warn(msg: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr(), "readyboy: {msg}");
 }
 
 /// Warns on an error, so a failed query reads as "no data".
@@ -74,13 +74,22 @@ fn logged<T>(r: rusqlite::Result<T>) -> Option<T> {
     r.map_err(|e| warn(format!("database error: {e}"))).ok()
 }
 
-/// `$XDG_DATA_HOME/solfaread/solfaread.db` when that is absolute, else under `$HOME/.local/share`.
+/// `$XDG_DATA_HOME/readyboy/readyboy.db` when that is absolute, else under `$HOME/.local/share`.
 pub fn data_path(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = match xdg_data_home.map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(p) => p,
         None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".local/share"),
     };
-    Some(base.join("solfaread").join("solfaread.db"))
+    Some(base.join("readyboy").join("readyboy.db"))
+}
+
+/// Moves the database saved under the former name (`solfaread/solfaread.db`) to `path`, once.
+fn migrate_from_solfaread(path: &Path) {
+    let old = path.parent().map(|d| d.with_file_name("solfaread").join("solfaread.db"));
+    if let Some(old) = old.filter(|o| !path.exists() && o.exists()) {
+        let moved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&old, path));
+        if let Err(e) = moved { warn(format!("cannot move the old database: {e}")) }
+    }
 }
 
 /// An integer from the database in the range of its target type: garbage never wraps or panics.
@@ -125,7 +134,10 @@ impl Db {
 
     pub fn open() -> Db {
         match data_path(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME")) {
-            Some(path) => Db::open_at(&path),
+            Some(path) => {
+                migrate_from_solfaread(&path);
+                Db::open_at(&path)
+            }
             None => {
                 warn("no data directory: nothing will be saved");
                 Db::disabled()
@@ -169,6 +181,10 @@ impl Db {
 
     pub fn flag(&self, key: &str) -> bool {
         self.setting(key).is_some_and(|v| v != 0)
+    }
+
+    pub fn flag_or(&self, key: &str, default: bool) -> bool {
+        self.setting(key).map_or(default, |v| v != 0)
     }
 
     pub fn load_settings(&self) -> Settings {
@@ -266,11 +282,19 @@ fn memory() -> Db {
 mod tests {
     use super::*;
 
+    #[test]
+    fn flag_or_uses_the_default_only_when_missing() {
+        let db = Db::disabled();
+        assert!(db.flag_or("voice", true));
+        db.set_setting("voice", 0);
+        assert!(!db.flag_or("voice", true));
+    }
+
     fn rec(t: i64, s: Settings, score: i32, finished: bool) -> GameRecord<'static> {
         GameRecord { started_at: t, settings: s, score, finished, answers: &[] }
     }
 
-    fn temp(name: &str) -> PathBuf { std::env::temp_dir().join(format!("solfaread-{}-{name}.db", std::process::id())) }
+    fn temp(name: &str) -> PathBuf { std::env::temp_dir().join(format!("readyboy-{}-{name}.db", std::process::id())) }
     fn cleanup(p: &Path) { for ext in ["", "-journal", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{ext}", p.display())); } }
 
     #[test]
@@ -425,11 +449,28 @@ mod tests {
     }
 
     #[test]
+    fn old_database_is_moved_once() {
+        let root = std::env::temp_dir().join(format!("readyboy-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old = root.join("solfaread/solfaread.db");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "old").unwrap();
+        let new = root.join("readyboy/readyboy.db");
+        migrate_from_solfaread(&new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "old");
+        assert!(!old.exists());
+        std::fs::write(&old, "again").unwrap();
+        migrate_from_solfaread(&new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn data_path_rules() {
         let p = |x: Option<&str>, h: Option<&str>| data_path(x.map(Into::into), h.map(Into::into));
-        assert_eq!(p(Some("/x"), Some("/h")), Some("/x/solfaread/solfaread.db".into()));
-        assert_eq!(p(Some("rel"), Some("/h")), Some("/h/.local/share/solfaread/solfaread.db".into()));
-        assert_eq!(p(Some(""), Some("/h")), Some("/h/.local/share/solfaread/solfaread.db".into()));
+        assert_eq!(p(Some("/x"), Some("/h")), Some("/x/readyboy/readyboy.db".into()));
+        assert_eq!(p(Some("rel"), Some("/h")), Some("/h/.local/share/readyboy/readyboy.db".into()));
+        assert_eq!(p(Some(""), Some("/h")), Some("/h/.local/share/readyboy/readyboy.db".into()));
         assert_eq!(p(None, Some("")), None);
         assert_eq!(p(None, None), None);
     }

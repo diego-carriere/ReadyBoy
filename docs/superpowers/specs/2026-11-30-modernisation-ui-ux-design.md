@@ -1,11 +1,11 @@
-# Modernising SolfaRead's interface and experience — Design
+# Modernising ReadyBoy's interface and experience — Design
 
 Date: 2026-11-30. Status: to be validated.
 Mockups: [game screen](2026-11-30-modernisation-mockups/game.png), [start and end of game](2026-11-30-modernisation-mockups/start-and-end.png) (screenshots of the implemented game, which replaced the original hand-made mockups).
 
 ## Intent
 
-SolfaRead is a free, published tool for practising note reading. It serves its author first, and anyone who wants to get better at reading notes. It is neither a teaching tool (no teacher or student view) nor a commercial product.
+ReadyBoy is a free, published tool for practising note reading. It serves its author first, and anyone who wants to get better at reading notes. It is neither a teaching tool (no teacher or student view) nor a commercial product.
 
 The current port faithfully reproduces SolfaRead v1.2 (Android). This overhaul turns it into **an improved version, with a single mode, as modern as possible**. There is no longer a "faithful" mode, nor any compatibility with the existing version: the APK constants, the original plan and the current preferences file no longer constrain anything.
 
@@ -103,7 +103,7 @@ See `start-and-end.png` and `game.png`.
 
 **Start screen** (replaces the current start screen and the "Score" screen):
 
-- Header: "SolfaRead" on the left, links "History" and "Sound" on the right.
+- Header: "ReadyBoy" on the left, links "History" and "Sound" on the right.
 - **Clef:** three segmented buttons, with glyph and name: G, F, G + F.
 - **Presets:** five big buttons "Level 1" to "Level 5", each with its number of notes. Clicking one fills in the possible notes. The other settings do not change.
 - **Notes:** a paper strip with the clef's staff. All the possible notes are drawn on it as a rising scale, on a light amber background. The lowest and the highest are in amber and are dragged with the mouse (one note at a time, natural notes only). You cannot go below 2 notes.
@@ -140,7 +140,7 @@ Nov 30 21:30   F clef · Level 1          2 min   –    abandoned
 Nov 29 18:05   G and F clefs · custom    1 min   17
 ```
 
-**Sound:** a small dialog window with two checkboxes, "Mute" and "Mute the duck". OK saves; Esc or a click outside the window cancels.
+**Sound:** a small dialog window with three checkboxes, "Mute", "Mute the duck" and "Voice answers" (on by default; it reads "Voice answers (unavailable)" when the speech engine cannot start, for example with no model or no microphone). OK saves; Esc or a click outside the window cancels.
 
 ### Keyboard and mouse
 
@@ -180,7 +180,7 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
 
 ### Storage (SQLite)
 
-- **File:** `$XDG_DATA_HOME/solfaread/solfaread.db`, otherwise `$HOME/.local/share/solfaread/solfaread.db`. `XDG_DATA_HOME` is ignored if it is not absolute; if `HOME` is empty or missing, nothing is saved (security review, R3). The folder is created if needed.
+- **File:** `$XDG_DATA_HOME/readyboy/readyboy.db`, otherwise `$HOME/.local/share/readyboy/readyboy.db`. `XDG_DATA_HOME` is ignored if it is not absolute; if `HOME` is empty or missing, nothing is saved (security review, R3). The folder is created if needed.
 - **Library:** `rusqlite`, `bundled` feature.
 - **Schema v1.** The version is stored in `PRAGMA user_version`. Migrations are in the code and apply on opening.
   ```sql
@@ -206,7 +206,7 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
     PRIMARY KEY (game_id, seq)
   );
   ```
-- **Settings in the database** (`settings`): the last clef, the notes (lowest and highest), the interval, the duration, the speed, `mute` and `mute_duck`. A missing or unreadable value takes its default: G, Level 1, third, 2 min, normal, sound on.
+- **Settings in the database** (`settings`): the last clef, the notes (lowest and highest), the interval, the duration, the speed, `mute`, `mute_duck` and `voice`. A missing or unreadable value takes its default: G, Level 1, third, 2 min, normal, sound on, voice answers on.
 - **Writing:** each game is written in one transaction when it ends or is abandoned. A crash during a game only loses that game. A game abandoned with no answer at all is not saved. The current note with no answer when the time runs out is not saved.
 - **Abandoned games:** kept with `finished = 0`. They are excluded from the best scores, but their answers will serve the future statistics.
 - **History dates:** compute them in local time with SQLite, for example `strftime('%m %d %H:%M', started_at, 'unixepoch', 'localtime')`, then show the month name from a table. This avoids a date-handling dependency.
@@ -236,7 +236,7 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
 
 ## New texts
 
-History, Sound, Clef, Presets, Level N, N notes, Notes, Interval between notes, stepwise, big leaps, second … octave, Duration, Speed, very slow … very fast, Best for these settings, GO!, Enter, Esc, Score, Game over, New best!, previous: N, Best: N, X right · Y wrong, Play again, Home, custom, abandoned, History unavailable, Mute, Mute the duck, OK, and the abbreviated month names.
+History, Sound, Clef, Presets, Level N, N notes, Notes, Interval between notes, stepwise, big leaps, second … octave, Duration, Speed, very slow … very fast, Best for these settings, GO!, Enter, Esc, Score, Game over, New best!, previous: N, Best: N, X right · Y wrong, Play again, Home, custom, abandoned, History unavailable, Mute, Mute the duck, Voice answers, Voice answers (unavailable), OK, and the abbreviated month names.
 
 ## Left to the builder
 

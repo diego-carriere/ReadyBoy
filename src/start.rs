@@ -7,6 +7,7 @@ use crate::game::{CLEF_SPAN, PRESETS, SPEEDS, Settings};
 use crate::i18n::Tr;
 use crate::staff::{ambitus_head, draw_ambitus, note_at_px};
 use crate::ui::*;
+use crate::voice::VoiceState;
 use crate::{Screen, duration_label, history_columns, new_game};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -19,8 +20,8 @@ pub struct Start {
     pub settings: Settings,
     /// The end being dragged and the settings before the drag, to restore on Escape.
     drag: Option<(End, Settings)>,
-    /// The Sound window when open: (mute, mute the duck).
-    sound: Option<[bool; 2]>,
+    /// The Sound window when open: (mute, mute the duck, voice answers).
+    sound: Option<[bool; 3]>,
     /// Best score for these settings, recomputed only when the settings change.
     best: Option<(Settings, Option<i32>)>,
 }
@@ -78,7 +79,7 @@ fn link(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32) -> bool {
     m.clicked(r)
 }
 
-pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start) -> Option<Screen> {
+pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&VoiceState>) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
     let u = unit(w, h);
     let sound_open = st.sound.is_some();
@@ -96,7 +97,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start) -> Option<Scree
     let mut next = None;
 
     let head = row(24.0, 48.0);
-    text(&f.bold, "SolfaRead", head.x, head.y + head.h / 2.0, 36.0 * u, TEXT);
+    text(&f.bold, "ReadyBoy", head.x, head.y + head.h / 2.0, 36.0 * u, TEXT);
     let mut right = head.right();
     for (label, history) in [(tr.sound, false), (tr.history, true)] {
         let lw = text_width(&f.regular, label, 18.0 * u) + 24.0 * u;
@@ -107,7 +108,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start) -> Option<Scree
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
                 next = Some(Screen::History { rows, scroll: 0.0 });
             } else {
-                st.sound = Some(["mute", "mute_duck"].map(|k| db.flag(k)));
+                st.sound = Some([db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true)]);
             }
         }
     }
@@ -182,13 +183,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start) -> Option<Scree
     if sound_open && let Some(flags) = &mut st.sound {
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
-        let (area, result) = dialog(f, live, tr.sound, row * 2.0, fs, u, true);
-        for (i, label) in [tr.mute, tr.mute_duck].into_iter().enumerate() {
+        let (area, result) = dialog(f, live, tr.sound, row * 3.0, fs, u, true);
+        let voice_label = if matches!(voice, Some(VoiceState::Unavailable(_))) { tr.voice_unavailable } else { tr.voice };
+        for (i, label) in [tr.mute, tr.mute_duck, voice_label].into_iter().enumerate() {
             checkbox(f, live, Rect::new(area.x, area.y + i as f32 * row, area.w, row), label, &mut flags[i], fs);
         }
         if result == Some(true) {
             db.set_setting("mute", flags[0].into());
             db.set_setting("mute_duck", flags[1].into());
+            db.set_setting("voice", flags[2].into());
         }
         if result.is_some() {
             st.sound = None;

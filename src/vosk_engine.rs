@@ -1,0 +1,306 @@
+//! The Vosk speech engine (`vosk-model-small-fr-0.22`, closed grammar) and its decision rule:
+//! re-decode a growing window from just before the speech onset, answer when two decodes agree.
+use std::collections::VecDeque;
+use std::env;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use vosk::{CompleteResult, DecodingState, LogLevel, Model, Recognizer};
+
+use crate::db;
+use crate::voice::{CHUNK, RATE, SpeechEngine, rms, speech_threshold};
+
+/// The model's words, in note button order, then "anything else".
+pub const GRAMMAR: [&str; 8] = ["do", "ré", "mi", "fa", "sol", "la", "si", "[unk]"];
+
+const MODEL_DIR: &str = "vosk-model-small-fr-0.22";
+/// 500 ms of room noise after `reset()` set the speech threshold.
+const CALIBRATION_CHUNKS: usize = 25;
+/// 300 ms before the onset go into each decode, so the word's start is never cut.
+const PRE_ROLL_CHUNKS: usize = 15;
+/// Re-decode every 40 ms: the measured rule used 20 ms, but at 20.6 ms per re-decode one core falls behind.
+const REDECODE_EVERY: usize = 2;
+/// 200 ms of quiet after an answer before listening for the next word.
+const QUIET_TO_REARM: usize = 10;
+/// 1.5 s after the onset without two equal decodes, give up on that word.
+const GIVE_UP_CHUNKS: usize = 75;
+
+enum State {
+    Calibrating(Vec<f64>),
+    Idle,
+    /// `since_onset` counts chunks, the onset chunk being 1; `prev` is the last decode.
+    Listening { window: Vec<i16>, since_onset: usize, prev: Option<usize> },
+    Lockout { quiet: usize },
+}
+
+/// The decision rule, engine-independent: `D` decodes a window of 16 kHz samples.
+pub(crate) struct GrowingWindow<D: FnMut(&[i16]) -> Option<usize>> {
+    decode: D,
+    state: State,
+    threshold: f64,
+    prev_loud: bool,
+    /// The pre-roll plus a possible onset chunk, kept in every state.
+    ring: VecDeque<i16>,
+}
+
+impl<D: FnMut(&[i16]) -> Option<usize>> GrowingWindow<D> {
+    pub(crate) fn new(decode: D) -> Self {
+        let mut w = GrowingWindow { decode, state: State::Idle, threshold: 0.0, prev_loud: false, ring: VecDeque::new() };
+        w.reset();
+        w
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.state = State::Calibrating(Vec::with_capacity(CALIBRATION_CHUNKS));
+        self.threshold = f64::INFINITY;
+        self.prev_loud = false;
+        self.ring.clear();
+    }
+
+    /// `pcm` is one `CHUNK`; returns a note at most once per word.
+    pub(crate) fn feed(&mut self, pcm: &[i16]) -> Option<usize> {
+        let level = rms(pcm);
+        let loud = level > self.threshold;
+        match &mut self.state {
+            State::Calibrating(levels) => {
+                levels.push(level);
+                if levels.len() == CALIBRATION_CHUNKS {
+                    self.threshold = speech_threshold(levels);
+                    self.state = State::Idle;
+                }
+            }
+            State::Idle if loud && self.prev_loud => {
+                let window = self.ring.iter().chain(pcm).copied().collect();
+                self.state = State::Listening { window, since_onset: 2, prev: None };
+            }
+            State::Idle => {}
+            State::Listening { window, since_onset, .. } => {
+                window.extend_from_slice(pcm);
+                *since_onset += 1;
+            }
+            State::Lockout { quiet } => {
+                *quiet = if loud { 0 } else { *quiet + 1 };
+                if *quiet == QUIET_TO_REARM {
+                    self.state = State::Idle;
+                }
+            }
+        }
+        let mut note = None;
+        if let State::Listening { window, since_onset, prev } = &mut self.state {
+            if *since_onset > GIVE_UP_CHUNKS {
+                self.state = State::Lockout { quiet: 0 };
+            } else if (*since_onset - 2).is_multiple_of(REDECODE_EVERY) {
+                let n = (self.decode)(window);
+                if n.is_some() && n == *prev {
+                    note = n;
+                    self.state = State::Lockout { quiet: 0 };
+                } else {
+                    *prev = n;
+                }
+            }
+        }
+        self.prev_loud = loud;
+        self.ring.extend(pcm);
+        let excess = self.ring.len().saturating_sub((PRE_ROLL_CHUNKS + 1) * CHUNK);
+        self.ring.drain(..excess);
+        note
+    }
+}
+
+type Decoder = Box<dyn FnMut(&[i16]) -> Option<usize>>;
+
+pub struct VoskEngine {
+    _model: Model,
+    /// Its decoder owns the recognizer.
+    rule: GrowingWindow<Decoder>,
+}
+
+impl VoskEngine {
+    fn load_from(dir: &Path) -> Result<VoskEngine, String> {
+        vosk::set_log_level(LogLevel::Error);
+        let mut model = Model::new(dir.to_string_lossy()).ok_or_else(|| format!("cannot load the speech model {}", dir.display()))?;
+        // Vosk silently drops grammar words the model does not know.
+        for w in &GRAMMAR[..7] {
+            model.find_word(w).ok_or_else(|| format!("the speech model {} lacks the word {w:?}", dir.display()))?;
+        }
+        let mut rec = Recognizer::new_with_grammar(&model, RATE as f32, &GRAMMAR).ok_or("cannot create the speech recognizer")?;
+        Ok(VoskEngine { _model: model, rule: GrowingWindow::new(Box::new(move |window| decode(&mut rec, window))) })
+    }
+}
+
+impl SpeechEngine for VoskEngine {
+    fn feed(&mut self, pcm: &[i16]) -> Option<usize> {
+        self.rule.feed(pcm)
+    }
+
+    fn reset(&mut self) {
+        self.rule.reset()
+    }
+}
+
+/// Runs the whole window and forces a final result, which also resets the recognizer.
+fn decode(rec: &mut Recognizer, window: &[i16]) -> Option<usize> {
+    let mut note = None;
+    for c in window.chunks(CHUNK) {
+        if let Ok(DecodingState::Finalized) = rec.accept_waveform(c) {
+            note = note.or(note_of(rec.result()));
+        }
+    }
+    let last = note_of(rec.final_result());
+    note.or(last)
+}
+
+/// The first grammar word in a result that names a note.
+fn note_of(r: CompleteResult) -> Option<usize> {
+    r.single()?.text.split_whitespace().find_map(|w| GRAMMAR[..7].iter().position(|&g| g == w))
+}
+
+/// `$READYBOY_VOSK_MODEL` if set, else the model folder next to the database.
+fn model_path_from(env: Option<OsString>, xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    match env.filter(|p| !p.is_empty()) {
+        Some(p) => Some(PathBuf::from(p)),
+        None => Some(db::data_path(xdg_data_home, home)?.with_file_name(MODEL_DIR)),
+    }
+}
+
+/// The engine `voice::Voice` runs (a `voice::MakeEngine`).
+pub fn load() -> Result<Box<dyn SpeechEngine>, String> {
+    let dir = model_path_from(env::var_os("READYBOY_VOSK_MODEL"), env::var_os("XDG_DATA_HOME"), env::var_os("HOME"))
+        .ok_or("no speech model path: set READYBOY_VOSK_MODEL or HOME")?;
+    Ok(Box::new(VoskEngine::load_from(&dir)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// A `GrowingWindow` whose decoder pops scripted answers and records each window length.
+    struct Scripted {
+        w: GrowingWindow<Decoder>,
+        lens: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Scripted {
+        fn feed(&mut self, pcm: &[i16]) -> Option<usize> {
+            self.w.feed(pcm)
+        }
+        fn reset(&mut self) {
+            self.w.reset()
+        }
+        fn calls(&self) -> usize {
+            self.lens.borrow().len()
+        }
+        fn window_lens(&self) -> Vec<usize> {
+            self.lens.borrow().clone()
+        }
+    }
+
+    fn scripted(answers: Vec<Option<usize>>) -> Scripted {
+        let lens = Rc::new(RefCell::new(Vec::new()));
+        let (log, mut answers) = (lens.clone(), answers.into_iter());
+        let decode = move |window: &[i16]| {
+            log.borrow_mut().push(window.len());
+            answers.next().flatten()
+        };
+        Scripted { w: GrowingWindow::new(Box::new(decode)), lens }
+    }
+
+    fn quiet() -> [i16; CHUNK] {
+        [10; CHUNK]
+    }
+
+    fn loud() -> [i16; CHUNK] {
+        [5000; CHUNK]
+    }
+
+    fn calibrate(w: &mut Scripted) {
+        for _ in 0..25 {
+            w.feed(&quiet());
+        }
+    }
+
+    fn corpus_dir() -> PathBuf {
+        std::env::var_os("READYBOY_VOICE_CORPUS")
+            .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recordings/corpus"), PathBuf::from)
+    }
+
+    #[test]
+    fn decodes_from_300_ms_before_onset_once_two_chunks_are_loud() {
+        let mut w = scripted(vec![None; 10]);
+        calibrate(&mut w);
+        assert_eq!(w.feed(&loud()), None);
+        assert_eq!(w.calls(), 0); // one loud chunk is not an onset
+        w.feed(&loud()); // confirms the onset: first decode
+        assert_eq!(w.window_lens(), vec![(15 + 2) * CHUNK]); // pre-roll filled during calibration
+    }
+
+    #[test]
+    fn same_note_twice_emits_once_then_waits_for_quiet() {
+        let mut w = scripted(vec![None, Some(2), Some(2), Some(2), Some(5), Some(5)]);
+        calibrate(&mut w);
+        let out: Vec<_> = (0..12 * REDECODE_EVERY).filter_map(|_| w.feed(&loud())).collect();
+        assert_eq!(out, vec![2]); // locked out after the answer
+        for _ in 0..10 {
+            w.feed(&quiet()); // 200 ms of quiet re-arms
+        }
+        let again: Vec<_> = (0..8 * REDECODE_EVERY).filter_map(|_| w.feed(&loud())).collect();
+        assert_eq!(again, vec![5]);
+    }
+
+    #[test]
+    fn flip_flop_never_emits() {
+        let mut w = scripted([Some(4), Some(6)].repeat(10));
+        calibrate(&mut w);
+        assert!((0..20 * REDECODE_EVERY).all(|_| w.feed(&loud()).is_none()));
+    }
+
+    #[test]
+    fn gives_up_1_5_s_after_onset() {
+        let mut w = scripted(vec![None; 200]);
+        calibrate(&mut w);
+        for _ in 0..100 {
+            w.feed(&loud());
+        }
+        assert_eq!(w.calls(), (75 - 2) / REDECODE_EVERY + 1); // decodes at chunks 2, 2+R, … ≤ 75
+    }
+
+    #[test]
+    fn reset_recalibrates() {
+        let mut w = scripted(vec![None; 10]);
+        calibrate(&mut w);
+        w.reset();
+        w.feed(&loud());
+        w.feed(&loud());
+        assert_eq!(w.calls(), 0); // still calibrating
+    }
+
+    #[test]
+    fn model_path_prefers_the_environment() {
+        assert_eq!(model_path_from(Some("/m".into()), None, Some("/h".into())), Some(PathBuf::from("/m")));
+        assert_eq!(
+            model_path_from(None, None, Some("/h".into())),
+            Some(PathBuf::from("/h/.local/share/readyboy/vosk-model-small-fr-0.22"))
+        );
+    }
+
+    #[test]
+    fn load_fails_cleanly_without_a_model() {
+        let e = VoskEngine::load_from(Path::new("/nonexistent/model")).err().unwrap();
+        assert!(e.contains("/nonexistent/model"));
+    }
+
+    /// Needs the model and the corpus: READYBOY_VOSK_MODEL (or the default path) and
+    /// READYBOY_VOICE_CORPUS (default recordings/corpus).
+    #[test]
+    #[ignore]
+    fn corpus_meets_the_criteria() {
+        let s = voice::score(&mut *load().unwrap(), &corpus_dir());
+        println!("{s}");
+        assert!(s.correct * 100 >= s.total * 90, "accuracy below 90 %");
+        assert_eq!(s.noise_fp, 0);
+        assert!(s.median_delay_ms.unwrap() <= 200);
+        assert!(s.feed_ms_p99 <= 20.0 * REDECODE_EVERY as f64, "decoding cannot keep up");
+    }
+}

@@ -1,6 +1,6 @@
-# SolfaRead (Linux)
+# ReadyBoy
 
-Linux port of SolfaRead v1.2, an Android note-reading trainer:
+A Linux note-reading trainer, derived from SolfaRead v1.2 (see [Credits](#credits)):
 notes scroll along the staff and you click their names as fast as possible for a set time (2 minutes by default).
 
 ## Features
@@ -10,17 +10,38 @@ notes scroll along the staff and you click their names as fast as possible for a
 - Three sliders: interval between notes, duration (30 s to 5 min) and speed.
 - A best score for each combination of settings, and a history of games.
 - Sound: muted, or only the "duck" played on wrong answers.
+- Voice answers: say the note name in French ("do", "ré", "mi", "fa", "sol", "la", "si") instead of clicking it.
 
 ## Build, run, test
 
+Prerequisites: Rust (https://rustup.rs), a C/C++ toolchain (`cc`, `g++`, `make`), `git`, `cmake`, `autoconf`, `automake`, `libtool`, and the ALSA development headers that `cpal` needs (for example `libasound2-dev` and `pkg-config`).
+
+The speech engine (Vosk) is linked statically from a `libvosk.a` built once from pinned sources (vosk-api v0.3.45, Kaldi, OpenFst, OpenBLAS, CLAPACK). This takes a long time and up to ~1.5 GB of RAM per job; set `JOBS` to override the job count, and `VOSK_LIB_DIR` to link a `libvosk.a` from another directory:
+
 ```sh
-cargo run --release   # needs Rust (https://rustup.rs) and a C compiler (cc)
-cargo test
+tools/build_libvosk.sh   # builds vendor/libvosk/libvosk.a, work tree in vendor/libvosk-build/
+cargo run --release
+cargo test               # needs libvosk.a too
 ```
 
-The binary `target/release/solfaread` is self-contained (assets are embedded).
-Controls: mouse or keyboard. The seven notes are played with **S D F G H J K** (Do to Si, the letter is shown on each button); **Enter** starts the game from the start screen and replays from the end screen; **Esc** stands for Android's Back key (go back, cancel, quit).
-Settings, games and best scores are saved in an SQLite database: `$XDG_DATA_HOME/solfaread/solfaread.db`, or `~/.local/share/solfaread/solfaread.db`.
+The build script resumes where it stopped; it starts from scratch when one of its pinned revisions or the work tree's path changes (after moving the repository, for example). The repository path must not contain spaces.
+
+The speech model is loaded at run time, not embedded (`$READYBOY_VOSK_MODEL` overrides its path). Install it next to the database, then restart the game (or untick and tick "Voice answers"):
+
+```sh
+d=${XDG_DATA_HOME:-$HOME/.local/share}/readyboy && mkdir -p "$d" && cd "$d" && curl -LO https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip && unzip vosk-model-small-fr-0.22.zip
+```
+
+The binary `target/release/readyboy` embeds its assets. It needs the speech model, and the system's C++ runtime (`libstdc++.so.6`, at least as recent as the build machine's).
+Controls: mouse, keyboard or voice. The seven notes are played with **S D F G H J K** (Do to Si, the letter is shown on each button); **Enter** starts the game from the start screen and replays from the end screen; **Esc** stands for Android's Back key (go back, cancel, quit).
+
+Voice answers are on by default (Sound dialog, "Voice answers"). The microphone is used only while a game is running: the game listens for half a second to set its noise threshold, then answers when it hears a note name, typically 200 ms of speech after you start saying it (plus the capture and decoding time). Without the model or a microphone the checkbox reads "Voice answers (unavailable)" and the mouse and keys work as usual. Keep the game's own sounds away from the microphone: use a headset, or PipeWire's echo-cancel module (`libpipewire-module-echo-cancel`).
+Settings, games and best scores are saved in an SQLite database: `$XDG_DATA_HOME/readyboy/readyboy.db`, or `~/.local/share/readyboy/readyboy.db`. A database left by the former name (`solfaread/solfaread.db`) is moved there on first start.
+
+## Credits
+
+ReadyBoy started as a Linux port of **SolfaRead** v1.2, an Android note-reading trainer by **Christophe Thommeret**.
+Its behaviour was recovered from the decompiled APK, and its sounds and icon are still the original's.
 
 ## Assets
 
@@ -28,3 +49,6 @@ The sounds and the icon in `assets/` come from the original APK by Christophe Th
 and can be regenerated with `tools/extract_assets.sh solfaread.apk`. No licence was found for
 these assets: confirm with the author before any redistribution.
 Fonts (SIL OFL 1.1 licence): Atkinson Hyperlegible, see `assets/OFL-AtkinsonHyperlegible.txt`; Noto Music, see `assets/OFL-NotoMusic.txt`.
+
+The binary contains vosk-api, Kaldi and OpenFst (Apache-2.0 licence) and OpenBLAS and CLAPACK (BSD licences), which require attribution when the binary is distributed. The speech model `vosk-model-small-fr-0.22` (Apache-2.0) is not shipped.
+`patches/quad-alsa-sys` is a copy of quad-alsa-sys 0.3.2 (MIT licence, see its `LICENSE`) without its `links` line, so that it can sit next to cpal's alsa-sys.

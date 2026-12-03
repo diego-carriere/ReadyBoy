@@ -4,6 +4,8 @@ mod db;
 mod staff;
 mod start;
 mod ui;
+mod voice;
+mod vosk_engine;
 
 use std::sync::LazyLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +20,10 @@ use i18n::Tr;
 use staff::draw_zone;
 use start::{Start, start_screen};
 use ui::*;
+use voice::Voice;
+
+/// The speech engine. To swap it, implement `voice::SpeechEngine` in a new file and point this at its loader.
+const ENGINE: voice::MakeEngine = vosk_engine::load;
 
 macro_rules! sounds {
     ($($n:literal)*) => { [$(include_bytes!(concat!("../assets/n", $n, ".ogg")) as &[u8],)* include_bytes!("../assets/coin.wav")] };
@@ -31,7 +37,7 @@ const DUCK: usize = 33;
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "SolfaRead".to_owned(),
+        window_title: "ReadyBoy".to_owned(),
         window_width: 1280,
         window_height: 720,
         window_resizable: true,
@@ -323,7 +329,12 @@ fn end_panel(f: &Fonts, tr: &Tr, db: &Db, g: &Game, u: f32) -> Option<Screen> {
     (home || is_key_pressed(KeyCode::Escape)).then_some(Screen::Start)
 }
 
-fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game) -> Option<Screen> {
+/// The microphone is captured only while a game is running.
+fn listens(screen: &Screen) -> bool {
+    matches!(screen, Screen::Game(g) if !g.stopped)
+}
+
+fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, voiced: Option<usize>) -> Option<Screen> {
     if is_key_pressed(KeyCode::Escape) && !g.stopped {
         if !g.answers.is_empty() {
             record(db, g, false);
@@ -345,11 +356,12 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game) -> Option<Screen>
     top_bar(&a.fonts, tr, g, l.top, u);
     draw_zone(&a.fonts, g, &notes, l.band, l.ratio);
     let m = if mouse_enabled(g.stopped, g.elapsed_ms()) { Mouse::now() } else { Mouse::NONE };
-    // Several answers in one frame: the highest note wins.
+    // Several answers in one frame (mouse, keys, voice): the highest note wins.
     let key = if g.stopped { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
+    let voiced = voiced.filter(|_| !g.stopped);
     for (k, (r, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
         let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
-        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) {
+        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) {
             g.press(k);
         }
     }
@@ -382,7 +394,16 @@ async fn main() {
     let mut start = Start::new(db.load_settings());
     let mut screen = Screen::Start;
     let mut last_size = vec2(screen_width(), screen_height());
+    let mut voice: Option<Voice> = None;
     loop {
+        let want_voice = db.flag_or("voice", true);
+        if want_voice != voice.is_some() {
+            voice = want_voice.then(|| Voice::start(ENGINE));
+        }
+        if let Some(v) = &mut voice {
+            v.set_listening(listens(&screen));
+        }
+        let voiced = voice.as_mut().and_then(Voice::update);
         if is_mouse_button_pressed(MouseButton::Left) {
             PRESS.set(mouse_position().into());
         }
@@ -398,9 +419,9 @@ async fn main() {
         }
         draw_rectangle(0.0, 0.0, size.x, size.y, BG);
         let next = match &mut screen {
-            Screen::Start => start_screen(&a.fonts, tr, &db, &mut start),
+            Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::History { rows, scroll } => history_screen(&a, tr, rows, scroll),
-            Screen::Game(g) => game_screen(&mut a, tr, &db, g),
+            Screen::Game(g) => game_screen(&mut a, tr, &db, g, voiced),
         };
         if let Some(next) = next {
             screen = next;
@@ -412,6 +433,11 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libvosk_is_linked() {
+        vosk::set_log_level(vosk::LogLevel::Error);
+    }
 
     #[test]
     fn game_layout_sane() {
@@ -429,6 +455,16 @@ mod tests {
         assert!(!mouse_enabled(false, 0.0) && !mouse_enabled(false, 399.0));
         assert!(mouse_enabled(false, 400.0) && mouse_enabled(false, 5000.0));
         assert!(!mouse_enabled(true, 5000.0));
+    }
+
+    #[test]
+    fn mic_listens_only_during_a_running_game() {
+        assert!(!listens(&Screen::Start));
+        let game = || Box::new(Game::new(Settings::default(), None, 1000.0, 0.0, 0));
+        assert!(listens(&Screen::Game(game())));
+        let mut stopped = game();
+        stopped.stopped = true;
+        assert!(!listens(&Screen::Game(stopped)));
     }
 
     #[test]

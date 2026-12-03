@@ -1,11 +1,18 @@
 [package]
-name = "solfaread"
+name = "readyboy"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cpal = "0.18"
 macroquad = { version = "0.4.16", features = ["audio"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+vosk = "0.3.1"
+
+# quad-alsa-sys 0.3.2 (macroquad's audio) minus its `links = "alsa"` line, which Cargo
+# refuses next to cpal's alsa-sys (same `links` value). Both only declare libasound functions.
+[patch.crates-io]
+quad-alsa-sys = { path = "patches/quad-alsa-sys" }
 
 [profile.release]
 lto = true
