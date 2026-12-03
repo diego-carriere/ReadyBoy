@@ -1,14 +1,15 @@
-//! The start screen: clef, presets, note range with draggable ends, four sliders, best score and GO.
+//! The start screen: game type, clef, presets, note range with draggable ends, four sliders (only the interval
+//! for a page game), best score and GO.
 
 use macroquad::prelude::*;
 
-use crate::db::{Db, HISTORY_LIMIT};
-use crate::game::{CLEF_SPAN, PRESETS, SPEEDS, Settings};
+use crate::db::{Best, Db, HISTORY_LIMIT};
+use crate::game::{CLEF_SPAN, PAGE, PRESETS, SPEEDS, Settings};
 use crate::i18n::Tr;
 use crate::staff::{ambitus_head, draw_ambitus, note_at_px};
 use crate::ui::*;
 use crate::voice::VoiceState;
-use crate::{Screen, duration_label, history_columns, new_game};
+use crate::{Screen, best_label, duration_label, history_columns, start_game};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum End {
@@ -24,7 +25,7 @@ pub struct Start {
     /// as slider steps 0..=10.
     sound: Option<([bool; 3], [usize; 2])>,
     /// Best score for these settings, recomputed only when the settings change.
-    best: Option<(Settings, Option<i32>)>,
+    best: Option<(Settings, Option<Best>)>,
     /// Metronome slider step: 0 = off, `k` = `TEMPOS[k - 1]`. Not part of `Settings`: best scores ignore it.
     metronome: usize,
 }
@@ -34,7 +35,7 @@ impl Start {
         Start { settings, drag: None, sound: None, best: None, metronome }
     }
 
-    fn best(&mut self, db: &Db) -> Option<i32> {
+    fn best(&mut self, db: &Db) -> Option<Best> {
         match self.best {
             Some((s, best)) if s == self.settings => best,
             _ => {
@@ -139,19 +140,23 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
     let label = |y: f32, s: &str| text(&f.regular, &s.to_uppercase(), x0, (y + 11.0) * u, 14.0 * u, TEXT_DIM);
 
-    label(80.0, tr.clef_label);
+    label(80.0, tr.kind_label);
+    segmented(f, m, row(100.0, 40.0), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
+    let page = st.settings.kind == PAGE;
+
+    label(148.0, tr.clef_label);
     let mut clef = st.settings.clef;
     let clefs = [("\u{1D11E}", tr.clefs[0]), ("\u{1D122}", tr.clefs[1]), ("\u{1D11E}\u{1D122}", tr.clefs[2])];
-    segmented(f, m, row(106.0, 74.0), &clefs, &mut clef, u);
+    segmented(f, m, row(168.0, 60.0), &clefs, &mut clef, u);
     if clef != st.settings.clef {
         st.settings = st.settings.with_clef(clef);
     }
 
-    label(190.0, tr.presets);
+    label(236.0, tr.presets);
     let (gap, selected) = (12.0 * u, st.settings.preset());
     let bw = (cw - 4.0 * gap) / 5.0;
     for (i, &(low, high)) in PRESETS[st.settings.clef.min(2)].iter().enumerate() {
-        let r = Rect::new(x0 + i as f32 * (bw + gap), 216.0 * u, bw, 60.0 * u);
+        let r = Rect::new(x0 + i as f32 * (bw + gap), 258.0 * u, bw, 54.0 * u);
         let (name, count) = (format!("{} {}", tr.level, i + 1), format!("{} {}", high - low + 1, tr.notes_count));
         if button_hint(f, m, r, &name, &count, 22.0 * u, selected == Some(i)) {
             st.settings = st.settings.with_preset(i);
@@ -159,10 +164,10 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
 
     let count = st.settings.high - st.settings.low + 1;
-    label(286.0, tr.notes_label);
+    label(320.0, tr.notes_label);
     let lw = text_width(&f.regular, &tr.notes_label.to_uppercase(), 14.0 * u);
-    text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, 297.0 * u, 14.0 * u, TEXT_DIM);
-    let band = row(312.0, 190.0);
+    text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, 331.0 * u, 14.0 * u, TEXT_DIM);
+    let band = row(342.0, 160.0);
     let ratio = band.h * 0.9 / if st.settings.clef == 2 { 200.0 } else { 100.0 };
     if let Some((end, before)) = st.drag {
         if m.down {
@@ -180,20 +185,21 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     draw_ambitus(f, band, &st.settings, ratio);
 
     let colw = (cw - 3.0 * 32.0 * u) / 4.0;
-    let col = |i: f32| Rect::new(x0 + i * (colw + 32.0 * u), 520.0 * u, colw, 70.0 * u);
+    let col = |i: f32| Rect::new(x0 + i * (colw + 32.0 * u), 514.0 * u, colw, 70.0 * u);
     let s = st.settings;
     let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
     slider(f, m, col(0.0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
-    let mut duration = duration_index(s.duration_ms);
-    slider(f, m, col(1.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
-    let mut speed = speed_index(s.max_speed);
-    slider(f, m, col(2.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
-    slider(f, m, col(3.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
+    let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
+    // A page does not scroll and has no clock: duration, speed and metronome are hidden and kept for stream.
+    if !page {
+        slider(f, m, col(1.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
+        slider(f, m, col(2.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+        slider(f, m, col(3.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
+    }
     st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
 
-    let go = Rect::new(x0 + cw - 170.0 * u, 614.0 * u, 170.0 * u, 62.0 * u);
-    let best = st.best(db);
-    let value = score_or_dash(best);
+    let go = Rect::new(x0 + cw - 170.0 * u, 604.0 * u, 170.0 * u, 62.0 * u);
+    let value = best_label(st.best(db));
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
     let vx = go.x - 24.0 * u - vw;
     text(&f.bold, &value, vx, cy, 30.0 * u, TEXT);
@@ -204,7 +210,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         db.set_setting("metronome", st.metronome.checked_sub(1).map_or(0, |k| TEMPOS[k]));
         // The finished game may set a new record.
         st.best = None;
-        next = Some(Screen::Game(Box::new(new_game(db, st.settings))));
+        next = Some(start_game(db, st.settings));
     }
 
     if sound_open && let Some((flags, volumes)) = &mut st.sound {

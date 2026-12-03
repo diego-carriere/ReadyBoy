@@ -1,7 +1,7 @@
 # Modernising ReadyBoy's interface and experience — Design
 
 Date: 2026-11-30. Status: to be validated.
-Mockups: [game screen](2026-11-30-modernisation-mockups/game.png), [start and end of game](2026-11-30-modernisation-mockups/start-and-end.png) (screenshots of the implemented game, which replaced the original hand-made mockups).
+Mockups: [game screen](2026-11-30-modernisation-mockups/game.png), [start and end of game](2026-11-30-modernisation-mockups/start-and-end.png) (screenshots of the implemented game, which replaced the original hand-made mockups; this one predates the metronome and the Type row), [start screen](2026-11-30-modernisation-mockups/start.png), [page game](2026-11-30-modernisation-mockups/page.png) and [end of a page game](2026-11-30-modernisation-mockups/page-end.png) (2026-12-03, page mode: `2026-12-03-page-mode-design.md`).
 
 ## Intent
 
@@ -99,11 +99,12 @@ The values below come from the mockups. They are **starting values**: the builde
 
 ### Screens
 
-See `start-and-end.png` and `game.png`.
+See `start.png`, `start-and-end.png`, `game.png`, `page.png` and `page-end.png`.
 
 **Start screen** (replaces the current start screen and the "Score" screen):
 
 - Header: "ReadyBoy" on the left, links "History" and "Sound" on the right.
+- **Type:** two segmented buttons, "Stream" (default: the notes scroll for a set time) and "Page" (a fixed page of notes, see `2026-12-03-page-mode-design.md`).
 - **Clef:** three segmented buttons, with glyph and name: G, F, G + F.
 - **Presets:** five big buttons "Level 1" to "Level 5", each with its number of notes. Clicking one fills in the possible notes. The other settings do not change.
 - **Notes:** a paper strip with the clef's staff. All the possible notes are drawn on it as a rising scale, on a light amber background. The lowest and the highest are in amber and are dragged with the mouse (one note at a time, natural notes only). You cannot go below 2 notes.
@@ -114,14 +115,17 @@ See `start-and-end.png` and `game.png`.
   - "Duration", shown as `m:ss` or in minutes;
   - "Speed", from "very slow" to "very fast";
   - "Metronome", from "off" to "200 BPM" (off, then 40 to 200 BPM by 10): a click heard during the game, with no effect on the rules or the best scores.
-- At the bottom: "Best for these settings N", or a dash if there is none, and a big "GO!" button marked "Enter".
+- In page mode only "Interval between notes" is shown: duration, speed and metronome have no role there (their values are kept for stream).
+- At the bottom: "Best for these settings N" (for a page: "N · m:ss.t", right answers and time), or a dash if there is none, and a big "GO!" button marked "Enter".
 - The last settings are remembered: saved in the database on clicking GO, read back at startup. Esc quits the app.
 
 **Game:** top bar, paper strip, row of 7 buttons. Each button carries its keyboard key in a corner. Esc abandons the game, which is saved as abandoned, and goes back to the start screen.
 
+**Page game** (`page.png`): the page fills the middle of the screen: 6 lines of 5 measures of 4 notes (4 lines of two staves in G + F), a clef at the start of each line. Left panel: "Quit" (Esc), "Notes" answered/total, "Time" counting up as `m:ss`. Right: the seven note buttons stacked, Do at the top. The cursor note has the amber highlight; an answered note turns green (right) or red with its name (wrong), and the cursor moves on. No metronome click. Starting a page game asks for a window big enough for 10 px between staff lines (the window manager may give less; the page then only gets smaller); the window keeps that size afterwards.
+
 **End of game:** a panel over the dimmed game screen.
 
-- It shows "Game over", the score in large, then "New best! previous: N" or "Best: N", and finally "X right · Y wrong".
+- It shows "Game over", the score in large, then "New best! previous: N" or "Best: N", and finally "X right · Y wrong". After a page game (`page-end.png`): "right/total" in large, the record as "N · m:ss.t", then "m:ss.t · Y wrong".
 - Two buttons: "Play again" (Enter), with the same settings, and "Home" (Esc).
 - The game is saved **at the moment it ends**, before the panel appears: closing the window no longer loses anything (code review, point 3).
 - A click outside the panel is ignored, so that a late click on a note does not close it.
@@ -134,11 +138,13 @@ See `start-and-end.png` and `game.png`.
 - the duration;
 - the score, or a dash;
 - "★ best" or "abandoned". "★ best" marks the game that holds the **current** best score for its settings; in a tie, the oldest.
+- Page games read "Page · <clef> · <level>", the time spent instead of the duration, and "right/total" as score; their record goes to the most right answers, then the shortest time.
 
 ```
 Nov 30 21:42   G clef · Level 4          2 min   48   ★ best
 Nov 30 21:30   F clef · Level 1          2 min   –    abandoned
 Nov 29 18:05   G and F clefs · custom    1 min   17
+Dec 03 16:30   Page · G clef · Level 1   0:34.7  19/120  ★ best
 ```
 
 **Sound:** a small dialog window with three checkboxes, "Mute", "Mute the duck" and "Voice answers" (on by default; it reads "Voice answers (unavailable)" when the speech engine cannot start, for example with no model or no microphone), then two sliders, "Note volume" and "Metronome volume", from 0 % to 100 % by 10 % (50 % by default), greyed and locked while "Mute" is ticked. OK saves; Esc or a click outside the window cancels.
@@ -177,7 +183,8 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
 - **Timer:** it moves to a monotonic clock (`std::time::Instant`, audit, point 2).
 - **Resizing the window no longer restarts the game**: the visible width of the scrolling is updated (audit, point 5).
 - **Missed note:** the branch is kept and `current` is bounded to -1 (audit, point 7).
-- **Best scores:** the best score among the **finished** games whose clef, notes, interval, duration and speed are **identical**.
+- **Best scores:** the best score among the **finished** games of the same type whose clef, notes, interval, duration and speed are **identical** (for a page game, duration and speed are ignored, and a tie on score goes to the shorter time).
+- **Page games:** rules in `2026-12-03-page-mode-design.md`.
 
 ### Storage (SQLite)
 
@@ -207,7 +214,8 @@ Nov 29 18:05   G and F clefs · custom    1 min   17
     PRIMARY KEY (game_id, seq)
   );
   ```
-- **Settings in the database** (`settings`): the last clef, the notes (lowest and highest), the interval, the duration, the speed, `metronome` (BPM, 0 = off), `mute`, `mute_duck`, `voice`, `note_volume` and `metronome_volume` (percent). A missing or unreadable value takes its default: G, Level 1, third, 2 min, normal, metronome off, sound on, voice answers on, volumes 50 %.
+- **Schema v2** (page mode): `games` gains `kind INTEGER NOT NULL DEFAULT 0` (0 stream, 1 page; older games are stream games) and `elapsed_ms INTEGER` (time a page game took, NULL for stream), and `games_by_settings` is rebuilt with `kind`. The migration runs in the opening transaction; if it fails, the game runs without saving.
+- **Settings in the database** (`settings`): the last type (`kind`), the last clef, the notes (lowest and highest), the interval, the duration, the speed, `metronome` (BPM, 0 = off), `mute`, `mute_duck`, `voice`, `note_volume` and `metronome_volume` (percent). A missing or unreadable value takes its default: stream, G, Level 1, third, 2 min, normal, metronome off, sound on, voice answers on, volumes 50 %.
 - **Writing:** each game is written in one transaction when it ends or is abandoned. A crash during a game only loses that game. A game abandoned with no answer at all is not saved. The current note with no answer when the time runs out is not saved.
 - **Abandoned games:** kept with `finished = 0`. They are excluded from the best scores, but their answers will serve the future statistics.
 - **History dates:** compute them in local time with SQLite, for example `strftime('%m %d %H:%M', started_at, 'unixepoch', 'localtime')`, then show the month name from a table. This avoids a date-handling dependency.

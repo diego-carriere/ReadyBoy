@@ -1,4 +1,5 @@
 mod game;
+mod page;
 mod i18n;
 mod db;
 mod record;
@@ -15,10 +16,11 @@ use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound
 use macroquad::miniquad::conf::{Icon, Platform};
 use macroquad::prelude::*;
 
-use db::{Db, GameRecord, HistoryRow};
-use game::{Answer, Game, SOLFEGE, SPACING, START_X, Settings};
+use db::{Best, Db, GameRecord, HistoryRow};
+use game::{Answer, Game, PAGE, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
-use staff::draw_zone;
+use page::PageGame;
+use staff::{draw_page, draw_zone};
 use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
 use voice::Voice;
@@ -79,6 +81,68 @@ fn game_layout(w: f32, h: f32, both: bool) -> GameLayout {
     GameLayout { top, band, keys, ratio }
 }
 
+/// Page screen geometry in pixels: the left panel, the page itself (centred between the panels) and the column
+/// of note buttons.
+struct PageLayout {
+    left: Rect,
+    page: Rect,
+    keys: Rect,
+    /// Pixels per staff unit.
+    ratio: f32,
+}
+
+fn page_layout(w: f32, h: f32, clef: usize) -> PageLayout {
+    let u = unit(w, h);
+    let m = 18.0 * u;
+    let ih = (h - 2.0 * m).max(0.0);
+    let left = Rect::new(m, m, 150.0 * u, ih);
+    let keys = Rect::new((w - m - 130.0 * u).max(0.0), m, 130.0 * u, ih);
+    let free = Rect::new(left.right() + m, m, (keys.x - m - left.right() - m).max(0.0), ih);
+    let ratio = (free.w / page::PAGE_W).min(free.h / page::page_h(clef));
+    let (pw, ph) = (page::PAGE_W * ratio, page::page_h(clef) * ratio);
+    let page = Rect::new(free.x + (free.w - pw) / 2.0, free.y + (free.h - ph) / 2.0, pw, ph);
+    PageLayout { left, page, keys, ratio }
+}
+
+/// Legible page: 10 px between staff lines (7 units).
+const PAGE_MIN_RATIO: f32 = 10.0 / 7.0;
+
+/// A window size at least `w` x `h` whose page reaches `PAGE_MIN_RATIO`; `None` when this one already does.
+/// The panels grow with the window, so the missing room is added again until it fits.
+fn page_window_size(clef: usize, w: f32, h: f32) -> Option<(f32, f32)> {
+    let (mut tw, mut th) = (w.max(1.0), h.max(1.0));
+    for _ in 0..16 {
+        let l = page_layout(tw, th, clef);
+        if l.ratio >= PAGE_MIN_RATIO {
+            break;
+        }
+        let free_w = l.keys.x - l.left.right() - 2.0 * l.left.y;
+        tw += (page::PAGE_W * PAGE_MIN_RATIO - free_w).max(0.0);
+        th += (page::page_h(clef) * PAGE_MIN_RATIO - l.left.h).max(0.0);
+    }
+    (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
+}
+
+/// "m:ss" counting up, whole seconds.
+fn chrono_label(ms: f64) -> String {
+    let s = (ms.max(0.0) / 1000.0) as i64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// "m:ss.t", tenths floored.
+fn time_label(ms: f64) -> String {
+    let t = (ms.max(0.0) / 100.0) as i64;
+    format!("{}:{:02}.{}", t / 600, t / 10 % 60, t % 10)
+}
+
+/// A best score, with its time for a page game.
+fn best_label(best: Option<Best>) -> String {
+    match best {
+        Some((score, Some(ms))) => format!("{score} · {}", time_label(ms as f64)),
+        b => score_or_dash(b.map(|b| b.0)),
+    }
+}
+
 /// "m:ss", rounded up to the next second.
 fn remaining_label(ms: f64) -> String {
     let s = (ms.max(0.0) / 1000.0).ceil() as i64;
@@ -117,6 +181,7 @@ enum Screen {
     /// Each row with its display columns, built once when the screen opens.
     History { rows: Option<Vec<([String; 5], HistoryRow)>>, scroll: f32 },
     Game(Box<Game>),
+    Page(Box<PageGame>),
 }
 
 /// Milliseconds since the first call, from a monotonic clock that never jumps back.
@@ -132,7 +197,19 @@ fn unix_now() -> i64 {
 
 fn new_game(db: &Db, s: Settings) -> Game {
     let l = game_layout(screen_width(), screen_height(), s.clef == 2);
-    Game::new(s, db.best(&s), view_w(&l), now_ms(), unix_now())
+    Game::new(s, db.best(&s).map(|b| b.0), view_w(&l), now_ms(), unix_now())
+}
+
+/// A game of the type in `s`. A page game first asks for a window big enough to read the page.
+fn start_game(db: &Db, s: Settings) -> Screen {
+    if s.kind != PAGE {
+        return Screen::Game(Box::new(new_game(db, s)));
+    }
+    if let Some((w, h)) = page_window_size(s.clef, screen_width(), screen_height()) {
+        request_new_screen_size(w, h);
+    }
+    let best = db.best(&s).and_then(|(score, ms)| Some((score, ms?)));
+    Screen::Page(Box::new(PageGame::new(s, best, now_ms(), unix_now())))
 }
 
 /// Width of the note stream in staff units; `max` also drops a NaN from a zero-size window.
@@ -148,20 +225,33 @@ fn mouse_enabled(stopped: bool, elapsed_ms: f64) -> bool {
 }
 
 fn record(db: &Db, g: &Game, finished: bool) {
-    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers });
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms: None });
+}
+
+fn record_page(db: &Db, g: &PageGame, finished: bool, now_ms: f64) {
+    let elapsed_ms = Some(g.elapsed_ms(now_ms) as i64);
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms });
 }
 
 #[derive(Debug, PartialEq)]
 enum EndTitle {
     /// The previous record.
-    NewBest(Option<i32>),
+    NewBest(Option<String>),
     /// The current record.
-    Best(Option<i32>),
+    Best(Option<String>),
 }
 
 /// `best` is the record before this game.
 fn end_title(score: i32, best: Option<i32>) -> EndTitle {
-    if score > best.unwrap_or(0) { EndTitle::NewBest(best) } else { EndTitle::Best(best) }
+    let label = best.map(|b| b.to_string());
+    if score > best.unwrap_or(0) { EndTitle::NewBest(label) } else { EndTitle::Best(label) }
+}
+
+/// Page ranking: more right answers first, then the shorter time.
+fn page_end_title(score: i32, ms: i64, best: Option<(i32, i64)>) -> EndTitle {
+    let label = best.map(|(s, t)| best_label(Some((s, Some(t)))));
+    let beats = best.map_or(score > 0, |(s, t)| score > s || (score == s && ms < t));
+    if beats { EndTitle::NewBest(label) } else { EndTitle::Best(label) }
 }
 
 /// (right answers, wrong answers with a button); missed notes count as neither.
@@ -179,13 +269,22 @@ fn duration_label(ms: i32) -> String {
     }
 }
 
-/// Date, clef and level, duration, score, mark.
+/// Date, clef and level, duration (time spent for a page), score (out of the page's notes), mark.
 fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
     let month = tr.months[usize::from(r.month).clamp(1, 12) - 1];
     let date = format!("{month} {} {}", r.day, r.time);
     let s = &r.settings;
     let level = s.preset().map_or(tr.custom.to_string(), |i| format!("{} {}", tr.level, i + 1));
     let mark = if !r.finished { tr.abandoned } else if r.record { tr.record_mark } else { "" };
+    if s.kind == PAGE {
+        return [
+            date,
+            format!("{} · {} · {level}", tr.kinds[1], tr.clefs[s.clef.min(2)]),
+            r.elapsed_ms.map_or("–".into(), |ms| time_label(ms as f64)),
+            if r.finished { format!("{}/{}", r.score, page::total(s.clef)) } else { "–".into() },
+            mark.into(),
+        ];
+    }
     [
         date,
         format!("{} · {level}", tr.clefs[s.clef.min(2)]),
@@ -320,13 +419,14 @@ fn top_bar(f: &Fonts, tr: &Tr, g: &Game, r: Rect, u: f32) {
     draw_rectangle(x0, by, bw * left, bh, if time_bar_alarm(remaining) { WRONG } else { ACCENT });
 }
 
-/// Score panel over the dimmed game. Clicks outside it are ignored: a late click on a note must not close it.
-fn end_panel(f: &Fonts, tr: &Tr, db: &Db, g: &Game, u: f32) -> Option<Screen> {
+/// Score panel over the dimmed game: `big` result, record line, `detail` line. Clicks outside it are ignored: a
+/// late click on a note must not close it. `Some(true)` plays again, `Some(false)` goes home.
+fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &str) -> Option<bool> {
     let pad = 24.0 * u;
     let b = modal_box(480.0 * u, 330.0 * u, pad);
     let row = |y: f32, hh: f32| Rect::new(b.x, b.y + y * u, b.w, hh * u);
     centered(&f.regular, &tr.game_over.to_uppercase(), row(24.0, 20.0), 16.0 * u, TEXT_DIM);
-    centered(&f.bold, &g.score.to_string(), row(48.0, 96.0), 88.0 * u, TEXT);
+    centered(&f.bold, big, row(48.0, 96.0), 88.0 * u, TEXT);
     // A pair of (text, bold, colour) pieces centred as one line.
     let line = |r: Rect, parts: &[(String, bool, Color, f32)]| {
         let gap = 10.0 * u;
@@ -339,17 +439,16 @@ fn end_panel(f: &Fonts, tr: &Tr, db: &Db, g: &Game, u: f32) -> Option<Screen> {
         }
     };
     let dim = |t: String| (t, false, TEXT_DIM, 16.0 * u);
-    let parts = match end_title(g.score, g.best) {
+    let parts = match title {
         EndTitle::NewBest(prev) => {
             let mut p = vec![(tr.new_best.to_string(), true, ACCENT, 22.0 * u)];
             p.extend(prev.map(|v| dim(format!("{} {v}", tr.previous))));
             p
         }
-        EndTitle::Best(best) => vec![dim(tr.best.to_string()), (score_or_dash(best), true, TEXT, 22.0 * u)],
+        EndTitle::Best(best) => vec![dim(tr.best.to_string()), (best.unwrap_or_else(|| score_or_dash(None)), true, TEXT, 22.0 * u)],
     };
     line(row(152.0, 30.0), &parts);
-    let (right, wrong) = tally(&g.answers);
-    centered(&f.regular, &format!("{right} {} · {wrong} {}", tr.right, tr.wrong), row(186.0, 26.0), 18.0 * u, TEXT_DIM);
+    centered(&f.regular, detail, row(186.0, 26.0), 18.0 * u, TEXT_DIM);
     let (gap, bh) = (12.0 * u, 60.0 * u);
     let bw = (b.w - 2.0 * pad - gap) / 2.0;
     let by = b.bottom() - pad - bh;
@@ -357,14 +456,18 @@ fn end_panel(f: &Fonts, tr: &Tr, db: &Db, g: &Game, u: f32) -> Option<Screen> {
     let home = button_hint(f, m, Rect::new(b.x + pad, by, bw, bh), tr.home, tr.esc, 22.0 * u, false);
     let again = button_hint(f, m, Rect::new(b.x + pad + bw + gap, by, bw, bh), tr.play_again, tr.enter, 22.0 * u, true);
     if again || enter_pressed() {
-        return Some(Screen::Game(Box::new(new_game(db, g.settings))));
+        return Some(true);
     }
-    (home || is_key_pressed(KeyCode::Escape)).then_some(Screen::Start)
+    (home || is_key_pressed(KeyCode::Escape)).then_some(false)
 }
 
 /// The microphone is captured only while a game is running.
 fn listens(screen: &Screen) -> bool {
-    matches!(screen, Screen::Game(g) if !g.stopped)
+    match screen {
+        Screen::Game(g) => !g.stopped,
+        Screen::Page(g) => !g.finished(),
+        _ => false,
+    }
 }
 
 fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, voiced: Option<usize>) -> Option<Screen> {
@@ -400,7 +503,68 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, voiced: Option<us
     }
     if g.stopped {
         // The game was recorded when it ended: the panel only navigates.
-        return end_panel(&a.fonts, tr, db, g, u);
+        let (right, wrong) = tally(&g.answers);
+        let detail = format!("{right} {} · {wrong} {}", tr.right, tr.wrong);
+        let again = end_panel(&a.fonts, tr, u, &g.score.to_string(), end_title(g.score, g.best), &detail)?;
+        return Some(if again { start_game(db, g.settings) } else { Screen::Start });
+    }
+    None
+}
+
+/// Same frame order as `game_screen`: the answer remembered from the last frame, drawing, then the note buttons.
+fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, voiced: Option<usize>) -> Option<Screen> {
+    let now = now_ms();
+    let quit = |g: &PageGame| {
+        if !g.answers.is_empty() {
+            record_page(db, g, false, now);
+        }
+        Some(Screen::Start)
+    };
+    if is_key_pressed(KeyCode::Escape) && !g.finished() {
+        return quit(g);
+    }
+    if let Some((right, n)) = g.apply_key(now) {
+        if let Some(i) = sound_to_play(right, n, db.flag("mute"), db.flag("mute_duck")) {
+            a.play(i);
+        }
+        if g.finished() {
+            record_page(db, g, true, now);
+        }
+    }
+    let (w, h) = (screen_width(), screen_height());
+    let (u, l, f) = (unit(w, h), page_layout(w, h, g.settings.clef), &a.fonts);
+    let done = g.finished();
+    let m = if mouse_enabled(done, g.elapsed_ms(now)) { Mouse::now() } else { Mouse::NONE };
+    let p = l.left;
+    let quit_clicked = button_hint(f, m, Rect::new(p.x, p.y, p.w, 60.0 * u), tr.quit, tr.esc, 20.0 * u, false);
+    let stats = [(tr.notes_label, format!("{}/{}", g.cursor, g.total())), (tr.time, chrono_label(g.elapsed_ms(now)))];
+    for (i, (caption, value)) in stats.iter().enumerate() {
+        let y = p.y + (100.0 + 84.0 * i as f32) * u;
+        text(&f.regular, &caption.to_uppercase(), p.x, y, 14.0 * u, TEXT_DIM);
+        text(&f.bold, value, p.x, y + 30.0 * u, 28.0 * u, TEXT);
+    }
+    draw_page(f, g, l.page, l.ratio);
+    // Several answers in one frame (mouse, keys, voice): the highest note wins.
+    let key = if done { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
+    let voiced = voiced.filter(|_| !done);
+    let bh = l.keys.h / 7.0;
+    for (k, name) in SOLFEGE.iter().enumerate() {
+        let r = Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0));
+        let lit = !done && is_key_down(NOTE_KEYS[k]);
+        if note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) {
+            g.press(k);
+        }
+    }
+    if quit_clicked && !done {
+        return quit(g);
+    }
+    if done {
+        let elapsed = g.elapsed_ms(now);
+        let wrong = g.answers.iter().filter(|a| !a.correct).count();
+        let detail = format!("{} · {wrong} {}", time_label(elapsed), tr.wrong);
+        let title = page_end_title(g.score, elapsed as i64, g.best);
+        let again = end_panel(f, tr, u, &format!("{}/{}", g.score, g.total()), title, &detail)?;
+        return Some(if again { start_game(db, g.settings) } else { Screen::Start });
     }
     None
 }
@@ -449,7 +613,8 @@ async fn main() {
         }
         let voiced = voice.as_mut().and_then(Voice::update);
         a.volume = volume(&db, "note_volume");
-        let tick = metronome_to_play(listens(&screen), db.flag("mute"), db.setting("metronome"));
+        // No click in a page game: nothing scrolls to a tempo.
+        let tick = metronome_to_play(matches!(&screen, Screen::Game(g) if !g.stopped), db.flag("mute"), db.setting("metronome"));
         if tick != a.ticking {
             if let Some(i) = a.ticking {
                 stop_sound(&a.clicks[i]);
@@ -477,6 +642,7 @@ async fn main() {
             Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::History { rows, scroll } => history_screen(&a, tr, rows, scroll),
             Screen::Game(g) => game_screen(&mut a, tr, &db, g, voiced),
+            Screen::Page(g) => page_screen(&mut a, tr, &db, g, voiced),
         };
         if let Some(next) = next {
             screen = next;
@@ -506,6 +672,41 @@ mod tests {
     }
 
     #[test]
+    fn page_layout_sane() {
+        for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
+            for clef in 0..3 {
+                let l = page_layout(w, h, clef);
+                assert!(l.ratio.is_finite() && l.ratio >= 0.0, "{w}x{h} {clef}");
+                assert!((l.page.w - page::PAGE_W * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef) * l.ratio).abs() < 0.01);
+                for r in [l.left, l.page, l.keys].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
+                assert!(w < 1.0 || (l.left.right() <= l.page.x + 0.5 && l.page.right() <= l.keys.x + 0.5));
+            }
+        }
+    }
+
+    #[test]
+    fn page_window_grows_to_a_legible_size() {
+        for clef in 0..3 {
+            for (w, h) in [(1280.0, 720.0), (800.0, 600.0), (2000.0, 300.0)] {
+                let (tw, th) = page_window_size(clef, w, h).unwrap();
+                assert!(tw >= w && th >= h);
+                assert!(page_layout(tw, th, clef).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
+            }
+            assert_eq!(page_window_size(clef, 3840.0, 2160.0), None);
+        }
+    }
+
+    #[test]
+    fn page_ranking() {
+        assert_eq!(page_end_title(40, 90_000, Some((39, 60_000))), EndTitle::NewBest(Some("39 · 1:00.0".into())));
+        assert_eq!(page_end_title(40, 80_000, Some((40, 90_000))), EndTitle::NewBest(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(40, 90_000, Some((40, 90_000))), EndTitle::Best(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(39, 10_000, Some((40, 90_000))), EndTitle::Best(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(0, 10_000, None), EndTitle::Best(None));
+        assert_eq!(page_end_title(1, 10_000, None), EndTitle::NewBest(None));
+    }
+
+    #[test]
     fn mouse_waits_after_start() {
         assert!(!mouse_enabled(false, 0.0) && !mouse_enabled(false, 399.0));
         assert!(mouse_enabled(false, 400.0) && mouse_enabled(false, 5000.0));
@@ -520,6 +721,11 @@ mod tests {
         let mut stopped = game();
         stopped.stopped = true;
         assert!(!listens(&Screen::Game(stopped)));
+        let mut p = Box::new(PageGame::new(Settings::default(), None, 0.0, 0));
+        assert!(listens(&Screen::Page(p)));
+        p = Box::new(PageGame::new(Settings::default(), None, 0.0, 0));
+        p.cursor = p.total();
+        assert!(!listens(&Screen::Page(p)));
     }
 
     #[test]
@@ -529,6 +735,13 @@ mod tests {
         assert_eq!(remaining_label(9_500.0), "0:10");
         assert_eq!(remaining_label(0.0), "0:00");
         assert!(time_bar_alarm(9_999.0) && !time_bar_alarm(10_000.0));
+        assert_eq!(chrono_label(59_999.0), "0:59");
+        assert_eq!(chrono_label(125_000.0), "2:05");
+        assert_eq!(time_label(65_349.0), "1:05.3");
+        assert_eq!(time_label(0.0), "0:00.0");
+        assert_eq!(best_label(None), "–");
+        assert_eq!(best_label(Some((42, None))), "42");
+        assert_eq!(best_label(Some((42, Some(65_349)))), "42 · 1:05.3");
     }
 
     #[test]
@@ -584,10 +797,10 @@ mod tests {
 
     #[test]
     fn end_title_cases() {
-        assert_eq!(end_title(48, Some(42)), EndTitle::NewBest(Some(42)));
+        assert_eq!(end_title(48, Some(42)), EndTitle::NewBest(Some("42".into())));
         assert_eq!(end_title(10, None), EndTitle::NewBest(None));
         assert_eq!(end_title(0, None), EndTitle::Best(None));
-        assert_eq!(end_title(42, Some(42)), EndTitle::Best(Some(42)));
+        assert_eq!(end_title(42, Some(42)), EndTitle::Best(Some("42".into())));
     }
 
     #[test]
@@ -599,11 +812,13 @@ mod tests {
     #[test]
     fn history_labels() {
         let row = HistoryRow { month: 11, day: 30, time: "21:42".into(), settings: Settings::default().with_preset(3),
-                               score: 48, finished: true, record: true };
+                               score: 48, finished: true, elapsed_ms: None, record: true };
         assert_eq!(history_columns(&i18n::EN, &row), ["Nov 30 21:42", "G clef · Level 4", "2 min", "48", "★ best"].map(String::from));
         let custom = HistoryRow { settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
-                                  finished: false, record: false, ..row };
+                                  finished: false, record: false, time: row.time.clone(), ..row };
         assert_eq!(history_columns(&i18n::EN, &custom)[1..], ["G and F clefs · custom", "1 min 30", "–", "abandoned"].map(String::from));
+        let page = HistoryRow { settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71, ..row };
+        assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · Level 1", "3:05.4", "71/80", "★ best"].map(String::from));
     }
 
     #[test]

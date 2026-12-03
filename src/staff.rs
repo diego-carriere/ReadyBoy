@@ -3,6 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::game::{CLEF_SPAN, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
+use crate::page::{LINE_X0, MEASURE_W, MEASURES, PAGE_W, PageGame, line_h, lines, note_pos};
 use crate::ui::*;
 
 pub const LINES: [f32; 5] = [35.0, 42.0, 49.0, 56.0, 63.0];
@@ -71,8 +72,7 @@ fn staff_lines(s: &Staff, staves: usize, x1: f32, x2: f32) {
     }
 }
 
-fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32) {
-    let color = if n.bad { WRONG } else { INK };
+fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32, color: Color) {
     let (hy, down) = (base + head_y(k), stem_down(k));
     if n.flash > 0.0 {
         let c = RIGHT_HALO;
@@ -113,23 +113,58 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
         if n.current {
             draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, CURRENT);
         }
-        draw_note(&s, f, n, k, base);
+        draw_note(&s, f, n, k, base, if n.bad { WRONG } else { INK });
     }
     // Notes scroll in from beyond the right edge and pass under the clef.
     draw_rectangle(band.right(), band.y, screen_width() - band.right(), band.h, BG);
     draw_rectangle(band.x, band.y, CLEF_W * ratio, band.h, PAPER);
     staff_lines(&s, staves, 0.0, CLEF_W);
-    draw_clef(&s, f, g.settings.clef);
+    draw_clef(&s, f, g.settings.clef, 0.0);
 }
 
-fn draw_clef(s: &Staff, f: &Fonts, clef: usize) {
+/// A page game: paper, each line's staves, clef and barlines, then the notes in ink, green when answered right,
+/// red when wrong; the cursor note is highlighted. `page` is the page itself, `PAGE_W` x `page_h` units.
+pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32) {
+    let (clef, pad) = (g.settings.clef, 8.0 * ratio);
+    let (staves, lh) = (staves_of(clef), line_h(clef));
+    draw_rectangle(page.x - pad, page.y - pad, page.w + 2.0 * pad, page.h + 2.0 * pad, PAPER);
+    let s = Staff { x0: page.x, bottom: page.bottom(), ratio };
+    for line in 0..lines(clef) {
+        let base = note_pos(clef, line * g.total() / lines(clef)).1;
+        for st in 0..staves {
+            for l in LINES {
+                let y = base + 100.0 * st as f32 + l;
+                s.line((0.0, y), (PAGE_W, y), 0.9, STAFF_LINE);
+            }
+        }
+        draw_clef(&s, f, clef, base);
+        let (bottom, top) = (base + LINES[0], base + 100.0 * (staves - 1) as f32 + LINES[4]);
+        for m in 1..=MEASURES {
+            let x = LINE_X0 + m as f32 * MEASURE_W;
+            s.line((x, bottom), (x, top), 1.0, INK);
+        }
+    }
+    for i in 0..g.total() {
+        let Some((n, bad)) = g.note(i) else { continue };
+        let ((x, base), (k, staff)) = (note_pos(clef, i), placement(clef, n));
+        let current = i == g.cursor;
+        if current {
+            draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
+        }
+        let color = if i >= g.cursor { INK } else if bad { WRONG } else { RIGHT };
+        draw_note(&s, f, &VisNote { x, n, bad, current, flash: 0.0 }, k, base + 100.0 * staff as f32, color);
+    }
+}
+
+/// The clef glyphs of one line whose bottom staff starts at `base`.
+fn draw_clef(s: &Staff, f: &Fonts, clef: usize, base: f32) {
     let (gc, fc) = ("\u{1D11E}", "\u{1D122}");
     match clef {
-        0 => s.glyph(&f.music, gc, CLEF_X, G_BASELINE, INK),
-        1 => s.glyph(&f.music, fc, CLEF_X, F_BASELINE, INK),
+        0 => s.glyph(&f.music, gc, CLEF_X, base + G_BASELINE, INK),
+        1 => s.glyph(&f.music, fc, CLEF_X, base + F_BASELINE, INK),
         _ => {
-            s.glyph(&f.music, gc, CLEF_X, 100.0 + G_BASELINE, INK);
-            s.glyph(&f.music, fc, CLEF_X, F_BASELINE, INK);
+            s.glyph(&f.music, gc, CLEF_X, base + 100.0 + G_BASELINE, INK);
+            s.glyph(&f.music, fc, CLEF_X, base + F_BASELINE, INK);
         }
     }
 }
@@ -186,7 +221,7 @@ pub fn draw_ambitus(f: &Fonts, band: Rect, s: &Settings, ratio: f32) {
     let st = zone_staff(band, staves, ratio);
     draw_rectangle(band.x, band.y, band.w, band.h, PAPER);
     staff_lines(&st, staves, 0.0, band.w / ratio);
-    draw_clef(&st, f, s.clef);
+    draw_clef(&st, f, s.clef, 0.0);
     let count = usize::from(s.high.saturating_sub(s.low)) + 1;
     let (first, last) = (ambitus_x(band, ratio, 0, count), ambitus_x(band, ratio, count - 1, count));
     let (top, bottom) = (head_px(&st, s.clef, s.high), head_px(&st, s.clef, s.low));

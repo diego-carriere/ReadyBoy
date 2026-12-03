@@ -14,6 +14,9 @@ use crate::game::{Answer, Settings};
 
 pub const HISTORY_LIMIT: usize = 500;
 
+/// A record: (score, time in ms, page games only).
+pub type Best = (i32, Option<i64>);
+
 const SCHEMA_V1: &str = "
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE games (
@@ -39,6 +42,14 @@ const SCHEMA_V1: &str = "
     CREATE INDEX games_by_settings ON games (finished, clef, low, high, interval, duration_ms, max_speed, score);
     PRAGMA user_version = 1;";
 
+/// Version 2: page games. Old games are stream games (kind 0); `elapsed_ms` is the time a page game took.
+const MIGRATE_V2: &str = "
+    ALTER TABLE games ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE games ADD COLUMN elapsed_ms INTEGER;
+    DROP INDEX games_by_settings;
+    CREATE INDEX games_by_settings ON games (finished, kind, clef, low, high, interval, duration_ms, max_speed, score);
+    PRAGMA user_version = 2;";
+
 /// `conn` is `None` when nothing is saved. Settings are read from `cache`, loaded once and written through,
 /// so the frame loop never queries the database (and still works with saving disabled).
 pub struct Db {
@@ -52,6 +63,8 @@ pub struct GameRecord<'a> {
     pub score: i32,
     pub finished: bool,
     pub answers: &'a [Answer],
+    /// Time a page game took; `None` for a stream game.
+    pub elapsed_ms: Option<i64>,
 }
 
 pub struct HistoryRow {
@@ -61,6 +74,7 @@ pub struct HistoryRow {
     pub settings: Settings,
     pub score: i32,
     pub finished: bool,
+    pub elapsed_ms: Option<i64>,
     /// The oldest of the best finished games at these settings.
     pub record: bool,
 }
@@ -97,10 +111,11 @@ fn narrow<T: TryFrom<i64>>(v: Option<i64>, min: i64, max: i64, default: T) -> T 
     v.and_then(|v| T::try_from(v.clamp(min, max)).ok()).unwrap_or(default)
 }
 
-fn settings_from([clef, low, high, interval, duration_ms, max_speed]: [Option<i64>; 6]) -> Settings {
+fn settings_from([kind, clef, low, high, interval, duration_ms, max_speed]: [Option<i64>; 7]) -> Settings {
     let d = Settings::default();
     let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
     Settings {
+        kind: narrow(kind, 0, 255, d.kind),
         clef: narrow(clef, 0, 255, d.clef),
         low: narrow(low, 0, 255, d.low),
         high: narrow(high, 0, 255, d.high),
@@ -115,8 +130,12 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.busy_timeout(Duration::from_millis(1000))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => tx.execute_batch(SCHEMA_V1)?,
-        1 => {}
+        0 => {
+            tx.execute_batch(SCHEMA_V1)?;
+            tx.execute_batch(MIGRATE_V2)?;
+        }
+        1 => tx.execute_batch(MIGRATE_V2)?,
+        2 => {}
         v => return Err(format!("schema version {v} is newer than this game").into()),
     }
     Ok(tx.commit()?)
@@ -188,12 +207,12 @@ impl Db {
     }
 
     pub fn load_settings(&self) -> Settings {
-        settings_from(["clef", "low", "high", "interval", "duration_ms", "max_speed"].map(|k| self.setting(k)))
+        settings_from(["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed"].map(|k| self.setting(k)))
     }
 
-    /// One transaction: a single commit instead of six.
+    /// One transaction: a single commit instead of seven.
     pub fn save_settings(&self, s: &Settings) {
-        let rows = [("clef", s.clef as i64), ("low", s.low.into()), ("high", s.high.into()), ("interval", s.interval.into()), ("duration_ms", s.duration_ms.into()), ("max_speed", s.max_speed.into())];
+        let rows = [("kind", s.kind as i64), ("clef", s.clef as i64), ("low", s.low.into()), ("high", s.high.into()), ("interval", s.interval.into()), ("duration_ms", s.duration_ms.into()), ("max_speed", s.max_speed.into())];
         self.cache.borrow_mut().extend(rows.map(|(k, v)| (k.to_owned(), v)));
         if let Some(c) = &self.conn {
             logged((|| {
@@ -213,8 +232,8 @@ impl Db {
             let tx = conn.unchecked_transaction()?;
             let s = &g.settings;
             tx.execute(
-                "INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![g.started_at, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, g.score, g.finished],
+                "INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished, kind, elapsed_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![g.started_at, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, g.score, g.finished, s.kind as i64, g.elapsed_ms],
             )?;
             let id = tx.last_insert_rowid();
             {
@@ -229,10 +248,17 @@ impl Db {
         logged(write())
     }
 
-    /// Best score among finished games at exactly these settings.
-    pub fn best(&self, s: &Settings) -> Option<i32> {
-        let q = "SELECT MAX(score) FROM games WHERE finished = 1 AND clef = ?1 AND low = ?2 AND high = ?3 AND interval = ?4 AND duration_ms = ?5 AND max_speed = ?6";
-        logged(self.conn.as_ref()?.query_row(q, params![s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed], |r| r.get(0)))?
+    /// Best (score, time) among finished games of the same kind at exactly these settings; page games ignore
+    /// duration and speed (hidden in page mode). Ties on score go to the shorter time (always NULL in stream).
+    pub fn best(&self, s: &Settings) -> Option<Best> {
+        let q = "SELECT score, elapsed_ms FROM games WHERE finished = 1 AND kind = ?7 AND clef = ?1 AND low = ?2 AND high = ?3
+                 AND interval = ?4 AND (kind = 1 OR (duration_ms = ?5 AND max_speed = ?6)) ORDER BY score DESC, elapsed_ms ASC LIMIT 1";
+        let params = params![s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.kind as i64];
+        let row = self.conn.as_ref()?.query_row(q, params, |r| Ok((r.get(0)?, r.get(1)?)));
+        logged(match row {
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            r => r.map(Some),
+        })?
     }
 
     /// Newest first; `None` when the database is unavailable.
@@ -240,15 +266,16 @@ impl Db {
         // Record ids are computed in one pass over the finished games, then matched with the newest rows.
         let q = "WITH best AS (
                     SELECT id FROM (SELECT id, ROW_NUMBER() OVER (
-                        PARTITION BY clef, low, high, interval, duration_ms, max_speed
-                        ORDER BY score DESC, started_at ASC, id ASC) AS rn
+                        PARTITION BY kind, clef, low, high, interval,
+                            CASE kind WHEN 0 THEN duration_ms END, CASE kind WHEN 0 THEN max_speed END
+                        ORDER BY score DESC, elapsed_ms ASC, started_at ASC, id ASC) AS rn
                         FROM games WHERE finished = 1) WHERE rn = 1),
                  recent AS (SELECT * FROM games ORDER BY started_at DESC, id DESC LIMIT ?1)
                  SELECT CAST(strftime('%m', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     CAST(strftime('%d', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     strftime('%H:%M', g.started_at, 'unixepoch', 'localtime'),
-                    g.clef, g.low, g.high, g.interval, g.duration_ms, g.max_speed, g.score, g.finished,
-                    g.id IN (SELECT id FROM best)
+                    g.kind, g.clef, g.low, g.high, g.interval, g.duration_ms, g.max_speed, g.score, g.finished,
+                    g.id IN (SELECT id FROM best), g.elapsed_ms
                  FROM recent g ORDER BY g.started_at DESC, g.id DESC";
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<Vec<HistoryRow>> {
@@ -259,10 +286,11 @@ impl Db {
                         month: narrow(int(0)?, 0, 255, 0),
                         day: narrow(int(1)?, 0, 255, 0),
                         time: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                        settings: settings_from([int(3)?, int(4)?, int(5)?, int(6)?, int(7)?, int(8)?]),
-                        score: narrow(int(9)?, i64::from(i32::MIN), i64::from(i32::MAX), 0),
-                        finished: int(10)? == Some(1),
-                        record: int(11)? == Some(1),
+                        settings: settings_from([int(3)?, int(4)?, int(5)?, int(6)?, int(7)?, int(8)?, int(9)?]),
+                        score: narrow(int(10)?, i64::from(i32::MIN), i64::from(i32::MAX), 0),
+                        finished: int(11)? == Some(1),
+                        record: int(12)? == Some(1),
+                        elapsed_ms: int(13)?,
                     })
                 })?
                 .collect()
@@ -281,6 +309,7 @@ fn memory() -> Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::PAGE;
 
     #[test]
     fn flag_or_uses_the_default_only_when_missing() {
@@ -291,19 +320,76 @@ mod tests {
     }
 
     fn rec(t: i64, s: Settings, score: i32, finished: bool) -> GameRecord<'static> {
-        GameRecord { started_at: t, settings: s, score, finished, answers: &[] }
+        GameRecord { started_at: t, settings: s, score, finished, answers: &[], elapsed_ms: None }
     }
 
     fn temp(name: &str) -> PathBuf { std::env::temp_dir().join(format!("readyboy-{}-{name}.db", std::process::id())) }
     fn cleanup(p: &Path) { for ext in ["", "-journal", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{ext}", p.display())); } }
 
     #[test]
-    fn fresh_db_is_version_1() {
+    fn fresh_db_is_version_2() {
         let db = memory();
         let c = db.conn.as_ref().unwrap();
-        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
         let n: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('settings', 'games', 'answers')", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn migration_from_v1_keeps_stream_games() {
+        let p = temp("v1");
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(SCHEMA_V1).unwrap();
+        c.execute("INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished) VALUES (5, 0, 16, 22, 2, 120000, 240, 37, 1)", []).unwrap();
+        drop(c);
+        let db = Db::open_at(&p);
+        let v: i64 = db.conn.as_ref().unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 2);
+        let rows = db.history(10).unwrap();
+        assert_eq!((rows[0].settings.kind, rows[0].elapsed_ms, rows[0].record), (0, None, true));
+        assert_eq!(db.best(&Settings::default()), Some((37, None)));
+        assert_eq!(db.best(&Settings { kind: PAGE, ..Settings::default() }), None);
+        drop(db);
+        assert_eq!(Db::open_at(&p).history(10).unwrap().len(), 1); // a second open does not migrate again
+        cleanup(&p);
+    }
+
+    #[test]
+    fn failed_migration_disables_saving() {
+        let p = temp("v1-broken");
+        rusqlite::Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 1").unwrap();
+        assert!(Db::open_at(&p).conn.is_none());
+        cleanup(&p);
+    }
+
+    fn page(t: i64, s: Settings, score: i32, ms: i64) -> GameRecord<'static> {
+        GameRecord { elapsed_ms: Some(ms), ..rec(t, Settings { kind: PAGE, ..s }, score, true) }
+    }
+
+    #[test]
+    fn page_best_ranks_score_then_time() {
+        let db = memory();
+        let s = Settings::default();
+        let p = Settings { kind: PAGE, ..s };
+        db.save_game(&rec(1, s, 30, true));
+        db.save_game(&page(2, s, 39, 60_000));
+        db.save_game(&page(3, s, 40, 90_000));
+        assert_eq!(db.best(&p), Some((40, Some(90_000))));
+        db.save_game(&page(4, s, 40, 80_000));
+        assert_eq!(db.best(&p), Some((40, Some(80_000))));
+        assert_eq!(db.best(&s), Some((30, None)));
+        // Duration and speed are hidden in page mode: they do not split page records.
+        assert_eq!(db.best(&Settings { duration_ms: 30_000, max_speed: 144, ..p }), Some((40, Some(80_000))));
+        assert_eq!(db.best(&Settings { interval: 3, ..p }), None);
+    }
+
+    #[test]
+    fn page_history_rows() {
+        let db = memory();
+        let s = Settings::default();
+        db.save_game(&page(1, s, 40, 90_000)); db.save_game(&page(2, Settings { duration_ms: 60_000, ..s }, 40, 80_000)); db.save_game(&rec(3, s, 40, true));
+        let rows: Vec<(usize, Option<i64>, bool)> = db.history(10).unwrap().iter().map(|r| (r.settings.kind, r.elapsed_ms, r.record)).collect();
+        assert_eq!(rows, [(0, None, true), (PAGE, Some(80_000), true), (PAGE, Some(90_000), false)]);
     }
 
     #[test]
@@ -350,14 +436,14 @@ mod tests {
         assert_eq!(rows.len(), 500);
         assert!(t.elapsed().as_millis() < 1000, "history took {:?}", t.elapsed());
         assert_eq!(rows.iter().filter(|r| r.record).count(), 0); // the oldest best game (t = 96) is not among the 500 newest
-        assert_eq!(db.best(&Settings::default()), Some(96));
+        assert_eq!(db.best(&Settings::default()), Some((96, None)));
     }
 
     #[test]
     fn extreme_setting_values_are_tamed() {
         let db = memory();
         for v in [i64::MIN, i64::MAX, -1, 256, 4_294_967_296] {
-            for k in ["clef", "low", "high", "interval", "duration_ms", "max_speed"] { db.set_setting(k, v); }
+            for k in ["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed"] { db.set_setting(k, v); }
             let s = db.load_settings();
             assert_eq!(s, s.clamped());
         }
@@ -368,7 +454,7 @@ mod tests {
         let db = memory();
         let answers = [Answer { note: 16, key: Some(0), correct: true, response_ms: Some(812) },
                        Answer { note: 18, key: None, correct: false, response_ms: None }];
-        let id = db.save_game(&GameRecord { started_at: 1_764_511_331, settings: Settings::default(), score: 1, finished: true, answers: &answers }).unwrap();
+        let id = db.save_game(&GameRecord { started_at: 1_764_511_331, settings: Settings::default(), score: 1, finished: true, answers: &answers, elapsed_ms: None }).unwrap();
         let rows = db.history(10).unwrap();
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
@@ -384,8 +470,8 @@ mod tests {
         let s = Settings::default();
         let other = Settings { interval: 3, ..s };
         db.save_game(&rec(1, s, 30, true)); db.save_game(&rec(2, s, 50, false)); db.save_game(&rec(3, other, 40, true));
-        assert_eq!(db.best(&s), Some(30));
-        assert_eq!(db.best(&other), Some(40));
+        assert_eq!(db.best(&s), Some((30, None)));
+        assert_eq!(db.best(&other), Some((40, None)));
         assert_eq!(db.best(&Settings { duration_ms: 60_000, ..s }), None);
     }
 
@@ -408,7 +494,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300 };
+        let s = Settings { kind: PAGE, clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300 };
         for db in [memory(), Db::disabled()] {
             assert_ne!(db.load_settings(), s);
             db.save_settings(&s);

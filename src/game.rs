@@ -15,9 +15,13 @@ pub const PRESETS: [[(u8, u8); 5]; 3] = [
 ];
 /// Maximum scroll speeds; 240 is the normal one.
 pub const SPEEDS: [i32; 5] = [144, 192, 240, 300, 360];
+/// `Settings::kind` of a page game; 0 is a stream.
+pub const PAGE: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
+    /// Game type: 0 stream, `PAGE` page.
+    pub kind: usize,
     pub clef: usize,
     pub low: u8,
     pub high: u8,
@@ -29,7 +33,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240 }
+        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240 }
     }
 }
 
@@ -55,6 +59,7 @@ impl Settings {
         let (a, b) = CLEF_SPAN[clef];
         let low = self.low.clamp(a, b - 1);
         Settings {
+            kind: if self.kind == PAGE { PAGE } else { 0 },
             clef,
             low,
             high: self.high.clamp(low + 1, b),
@@ -388,8 +393,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped() {
-        let s = Settings { clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5 };
-        assert_eq!(s.clamped(), Settings { clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144 });
+        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5 };
+        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144 });
         assert_eq!(Settings { duration_ms: 104_000, max_speed: 250, ..Settings::default() }.clamped().duration_ms, 90_000);
     }
 

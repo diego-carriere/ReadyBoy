@@ -21,6 +21,8 @@ pub const STAFF_LINE: Color = rgb(0x2a, 0x2a, 0x2a);
 pub const BAR: Color = rgb(0xb9, 0xb2, 0xa3);
 // Darkened from #d33a3a: that was 4.46:1 on PAPER, AA text needs 4.5.
 pub const WRONG: Color = rgb(0xd1, 0x38, 0x38);
+/// A right answer on the page.
+pub const RIGHT: Color = rgb(0x1e, 0x7a, 0x46);
 pub const RIGHT_HALO: Color = Color::new(46.0 / 255.0, 157.0 / 255.0, 91.0 / 255.0, 0.35);
 pub const CURRENT: Color = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, 0.2);
 pub const DIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
@@ -220,7 +222,8 @@ pub fn cells(r: Rect, n: usize, gap: f32) -> impl Iterator<Item = Rect> {
     (0..n).map(move |i| Rect::new(r.x + i as f32 * w + gap / 2.0, r.y, w - gap, r.h))
 }
 
-/// Equal buttons side by side, the selected one in amber. Each item is (Noto Music glyph, label).
+/// Equal buttons side by side, the selected one in amber. Each item is (Noto Music glyph, label); an item with
+/// no glyph centres its label.
 pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected: &mut usize, u: f32) {
     let n = items.len();
     if m.released && let Some(i) = segment_at(r, n, m.pos) && segment_at(r, n, m.press) == Some(i) {
@@ -230,6 +233,10 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
         let on = i == *selected;
         draw_rectangle(s.x, s.y, s.w, s.h, if on { ACCENT } else if s.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
         let fg = if on { BG } else { TEXT };
+        if glyph.is_empty() {
+            centered(&f.bold, label, s, 18.0 * u, fg);
+            continue;
+        }
         let gs = s.h * 0.38;
         text_baseline(&f.music, glyph, s.x + (s.w - text_width(&f.music, glyph, gs)) / 2.0, s.y + s.h * 0.56, gs, fg);
         centered(&f.bold, label, Rect::new(s.x, s.y + s.h * 0.66, s.w, s.h * 0.3), 16.0 * u, fg);
@@ -339,7 +346,7 @@ mod tests {
 
     #[test]
     fn contrast_meets_aa() {
-        for (fg, bg, min) in [(TEXT, BG, 4.5), (TEXT_DIM, BG, 4.5), (TEXT, BUTTON, 4.5), (INK, PAPER, 4.5),
+        for (fg, bg, min) in [(TEXT, BG, 4.5), (TEXT_DIM, BG, 4.5), (TEXT, BUTTON, 4.5), (INK, PAPER, 4.5), (RIGHT, PAPER, 4.5),
                               (WRONG, PAPER, 4.5), (BG, ACCENT, 4.5), (STAFF_LINE, PAPER, 3.0), (ACCENT, BG, 3.0)] {
             assert!(contrast(fg, bg) >= min, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
         }
