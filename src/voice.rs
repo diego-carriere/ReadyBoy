@@ -275,11 +275,12 @@ pub(crate) fn rms(pcm: &[i16]) -> f64 {
     (pcm.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / pcm.len().max(1) as f64).sqrt()
 }
 
-/// From ambient chunk levels: 3 × their 95th percentile, never below 50 (about -56 dBFS).
+/// From recent chunk levels: 3 × their 10th percentile (the background between words, even in a
+/// class's babble), never below 50 (about -56 dBFS).
 pub(crate) fn speech_threshold(levels: &mut [f64]) -> f64 {
     levels.sort_by(f64::total_cmp);
-    let p95 = levels.get(levels.len() * 95 / 100).copied().unwrap_or(0.0);
-    (3.0 * p95).max(50.0)
+    let floor = levels.get(levels.len() / 10).copied().unwrap_or(0.0);
+    (3.0 * floor).max(50.0)
 }
 
 /// Corpus file names (`sol_03.wav`), in note button order.
@@ -333,11 +334,25 @@ pub(crate) fn read_wav(path: &Path) -> Vec<i16> {
     data.as_chunks::<2>().0.iter().map(|&s| i16::from_le_bytes(s)).collect()
 }
 
-/// The first of the first two consecutive chunks louder than `thr`.
+/// 1 s after each clip, so late decisions still count: room noise (cycling through `noise.wav`),
+/// since a game never hears digital silence.
 #[cfg(test)]
-fn onset(pcm: &[i16], thr: f64) -> Option<usize> {
-    let loud: Vec<bool> = pcm.as_chunks::<CHUNK>().0.iter().map(|c| rms(c) > thr).collect();
-    loud.windows(2).position(|w| w[0] && w[1])
+pub(crate) fn tail(noise: &[[i16; CHUNK]], clip: usize) -> impl Iterator<Item = &[i16; CHUNK]> {
+    noise.iter().cycle().skip(clip * 50).take(50)
+}
+
+/// Where the word starts, for the delay: from the clip's loudest chunk (the speaker, closest to
+/// the microphone) back to the start of its run above the midpoint, in dB, between the clip's
+/// background (10th percentile) and that peak. Background speech before the word does not count.
+#[cfg(test)]
+fn onset(pcm: &[i16]) -> Option<usize> {
+    let levels: Vec<f64> = pcm.as_chunks::<CHUNK>().0.iter().map(|c| rms(c)).collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(f64::total_cmp);
+    let (floor, peak) = (*sorted.get(sorted.len() / 10)?, *sorted.last()?);
+    let mid = (floor * peak).sqrt();
+    let top = levels.iter().position(|&l| l == peak)?;
+    Some(levels[..top].iter().rposition(|&l| l <= mid).map_or(0, |i| i + 1))
 }
 
 #[cfg(test)]
@@ -356,10 +371,8 @@ pub(crate) struct Score {
 #[cfg(test)]
 pub(crate) fn score(engine: &mut dyn SpeechEngine, corpus: &Path) -> Score {
     const CALIBRATION_CHUNKS: usize = 25; // the 500 ms engines listen to after reset()
-    const TAIL_CHUNKS: usize = 50; // 1 s of silence after each clip, so late decisions still count
     let noise = read_wav(&corpus.join("noise.wav"));
     let noise = noise.as_chunks::<CHUNK>().0;
-    let thr = speech_threshold(&mut noise.iter().map(|c| rms(c)).collect::<Vec<_>>());
     let mut paths: Vec<_> = std::fs::read_dir(corpus).unwrap_or_else(|e| panic!("{}: {e}", corpus.display())).map(|e| e.unwrap().path()).collect();
     paths.sort();
     let clips: Vec<(usize, Vec<i16>)> = paths
@@ -384,10 +397,9 @@ pub(crate) fn score(engine: &mut dyn SpeechEngine, corpus: &Path) -> Score {
     }
     let mut s = Score { total: 0, correct: 0, confusion: [[0; 8]; 7], noise_fp: 0, median_delay_ms: None, feed_ms_p99: 0.0 };
     let mut delays = Vec::new();
-    let silence = [0i16; CHUNK];
-    for (note, pcm) in &clips {
+    for (k, (note, pcm)) in clips.iter().enumerate() {
         let mut decision = None; // (note, chunk index)
-        for (i, c) in pcm.as_chunks::<CHUNK>().0.iter().chain(std::iter::repeat_n(&silence, TAIL_CHUNKS)).enumerate() {
+        for (i, c) in pcm.as_chunks::<CHUNK>().0.iter().chain(tail(noise, k)).enumerate() {
             if let Some(n) = feed(c) {
                 decision.get_or_insert((n, i));
             }
@@ -395,7 +407,7 @@ pub(crate) fn score(engine: &mut dyn SpeechEngine, corpus: &Path) -> Score {
         s.total += 1;
         s.confusion[*note][decision.map_or(7, |d| d.0)] += 1;
         s.correct += usize::from(decision.map(|d| d.0) == Some(*note));
-        if let (Some((_, i)), Some(o)) = (decision, onset(pcm, thr)) {
+        if let (Some((_, i)), Some(o)) = (decision, onset(pcm)) {
             delays.push((i as i64 + 1 - o as i64) * 20);
         }
     }
