@@ -8,8 +8,9 @@ use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample};
 
 use crate::db::warn;
 
+use std::path::Path;
 #[cfg(test)]
-use std::{fmt, path::Path, time::Instant};
+use std::{fmt, time::Instant};
 
 /// The engines' sample rate (mono).
 pub const RATE: u32 = 16_000;
@@ -26,6 +27,7 @@ pub trait SpeechEngine {
 
 /// Builds the engine. Runs on the worker thread, since a model can take a second to load.
 pub type MakeEngine = fn() -> Result<Box<dyn SpeechEngine>, String>;
+type Make = Box<dyn FnOnce() -> Result<Box<dyn SpeechEngine>, String> + Send>;
 
 pub enum VoiceState {
     Loading,
@@ -62,10 +64,10 @@ pub struct Voice {
 impl Voice {
     /// Opens the default microphone, paused, then loads the engine. Never fails: a missing
     /// microphone or engine shows in `state()`.
-    pub fn start(make: MakeEngine) -> Voice {
+    pub fn start(make: impl FnOnce() -> Result<Box<dyn SpeechEngine>, String> + Send + 'static) -> Voice {
         let (to_worker, inbox) = channel();
         match open_microphone(to_worker.clone()) {
-            Ok(stream) => Voice::run(make, Some(stream), to_worker, inbox),
+            Ok(stream) => Voice::run(Box::new(make), Some(stream), to_worker, inbox),
             Err(e) => Voice::unavailable(e),
         }
     }
@@ -74,10 +76,10 @@ impl Voice {
     #[cfg(test)]
     fn spawn(make: MakeEngine) -> Voice {
         let (to_worker, inbox) = channel();
-        Voice::run(make, None, to_worker, inbox)
+        Voice::run(Box::new(make), None, to_worker, inbox)
     }
 
-    fn run(make: MakeEngine, stream: Option<cpal::Stream>, to_worker: Sender<ToWorker>, inbox: Receiver<ToWorker>) -> Voice {
+    fn run(make: Make, stream: Option<cpal::Stream>, to_worker: Sender<ToWorker>, inbox: Receiver<ToWorker>) -> Voice {
         let (outbox, from_worker) = channel();
         std::thread::spawn(move || {
             let mut engine = match make() {
@@ -281,8 +283,27 @@ pub(crate) fn speech_threshold(levels: &mut [f64]) -> f64 {
 }
 
 /// Corpus file names (`sol_03.wav`), in note button order.
-#[cfg(test)]
 pub(crate) const NAMES: [&str; 7] = ["do", "re", "mi", "fa", "sol", "la", "si"];
+
+/// Writes a 16 kHz mono 16-bit PCM WAV file, as `read_wav` reads.
+pub(crate) fn write_wav(path: &Path, pcm: &[i16]) -> std::io::Result<()> {
+    let data: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes()); // PCM
+    b.extend(1u16.to_le_bytes()); // mono
+    b.extend(RATE.to_le_bytes());
+    b.extend((RATE * 2).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    std::fs::write(path, b)
+}
 
 /// Reads a 16 kHz mono 16-bit PCM WAV file.
 #[cfg(test)]
@@ -339,7 +360,7 @@ pub(crate) fn score(engine: &mut dyn SpeechEngine, corpus: &Path) -> Score {
     let noise = read_wav(&corpus.join("noise.wav"));
     let noise = noise.as_chunks::<CHUNK>().0;
     let thr = speech_threshold(&mut noise.iter().map(|c| rms(c)).collect::<Vec<_>>());
-    let mut paths: Vec<_> = std::fs::read_dir(corpus).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = std::fs::read_dir(corpus).unwrap_or_else(|e| panic!("{}: {e}", corpus.display())).map(|e| e.unwrap().path()).collect();
     paths.sort();
     let clips: Vec<(usize, Vec<i16>)> = paths
         .iter()
@@ -474,24 +495,6 @@ mod tests {
         }
     }
 
-    fn write_wav(path: &Path, pcm: &[i16]) {
-        let data: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let mut b = Vec::new();
-        b.extend(b"RIFF");
-        b.extend((36 + data.len() as u32).to_le_bytes());
-        b.extend(b"WAVEfmt ");
-        b.extend(16u32.to_le_bytes());
-        b.extend(1u16.to_le_bytes()); // PCM
-        b.extend(1u16.to_le_bytes()); // mono
-        b.extend(RATE.to_le_bytes());
-        b.extend((RATE * 2).to_le_bytes());
-        b.extend(2u16.to_le_bytes());
-        b.extend(16u16.to_le_bytes());
-        b.extend(b"data");
-        b.extend((data.len() as u32).to_le_bytes());
-        b.extend(data);
-        std::fs::write(path, b).unwrap();
-    }
 
     #[test]
     fn block_len_per_rate() {
@@ -573,9 +576,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let faint = |ms: usize| (0..ms * 16).map(|i| if i % 2 == 0 { 20 } else { -20 });
         let clip: Vec<i16> = faint(300).chain(std::iter::repeat_n(8000, 400 * 16)).collect();
-        write_wav(&dir.join("do_01.wav"), &clip);
-        write_wav(&dir.join("re_01.wav"), &clip);
-        write_wav(&dir.join("noise.wav"), &faint(2000).collect::<Vec<_>>());
+        write_wav(&dir.join("do_01.wav"), &clip).unwrap();
+        write_wav(&dir.join("re_01.wav"), &clip).unwrap();
+        write_wav(&dir.join("noise.wav"), &faint(2000).collect::<Vec<_>>()).unwrap();
         let s = score(&mut answers_do_on_third_loud_chunk(), &dir);
         assert_eq!((s.total, s.correct, s.noise_fp), (2, 1, 0));
         assert_eq!(s.median_delay_ms, Some(60));

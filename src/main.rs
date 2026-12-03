@@ -1,6 +1,7 @@
 mod game;
 mod i18n;
 mod db;
+mod record;
 mod staff;
 mod start;
 mod ui;
@@ -389,6 +390,10 @@ async fn main() {
         sounds,
         last: None,
     };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "record") {
+        return record::run(&mut a, &args[1..]).await;
+    }
     let tr = i18n::current();
     let db = Db::open();
     let mut start = Start::new(db.load_settings());

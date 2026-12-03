@@ -2,7 +2,7 @@
 
 ## Question
 
-On `recordings/corpus`, voice answers score 130/140 (92.9 %), and 7 of the 10 errors are "sol"
+On `recordings/corpus` (since moved to `recordings/dev`), voice answers score 130/140 (92.9 %), and 7 of the 10 errors are "sol"
 decided as "si". Do these errors come from the Vosk model (`vosk-model-small-fr-0.22`, closed
 grammar) or from the `GrowingWindow` decision rule (decode a growing window from 300 ms before
 the onset every 40 ms, answer when two decodes in a row agree)?

@@ -221,9 +221,11 @@ mod tests {
         }
     }
 
-    fn corpus_dir() -> PathBuf {
-        std::env::var_os("READYBOY_VOICE_CORPUS")
-            .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recordings/corpus"), PathBuf::from)
+    /// The dev corpus (tune on it) and the test corpus (held out): READYBOY_VOICE_DEV and
+    /// READYBOY_VOICE_TEST, default recordings/dev and recordings/test.
+    fn corpus_dirs() -> [(&'static str, PathBuf); 2] {
+        let dir = |var, default| std::env::var_os(var).map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(default), PathBuf::from);
+        [("dev", dir("READYBOY_VOICE_DEV", "recordings/dev")), ("test", dir("READYBOY_VOICE_TEST", "recordings/test"))]
     }
 
     #[test]
@@ -291,19 +293,24 @@ mod tests {
         assert!(e.contains("/nonexistent/model"));
     }
 
-    /// Needs the model and the corpus: READYBOY_VOSK_MODEL (or the default path) and
-    /// READYBOY_VOICE_CORPUS (default recordings/corpus).
+    /// Needs the model (READYBOY_VOSK_MODEL or the default path) and both corpora (`corpus_dirs`).
+    /// Each corpus is scored from the same seed, so neither score depends on the other.
     #[test]
     #[ignore]
     fn corpus_meets_the_criteria() {
         let mut engine = load().unwrap(); // loading draws from rand() too
-        unsafe { srand(1) }; // a fresh process's seed, so the score does not depend on other tests
-        let s = voice::score(&mut *engine, &corpus_dir());
-        println!("{s}");
-        assert!(s.correct * 100 >= s.total * 90, "accuracy below 90 %");
-        assert_eq!(s.noise_fp, 0);
-        assert!(s.median_delay_ms.unwrap() <= 200);
-        assert!(s.feed_ms_p99 <= 20.0 * REDECODE_EVERY as f64, "decoding cannot keep up");
+        let scores = corpus_dirs().map(|(name, dir)| {
+            unsafe { srand(1) }; // a fresh process's seed, so the score does not depend on other tests
+            let s = voice::score(&mut *engine, &dir);
+            println!("{name} ({}):\n{s}\n", dir.display());
+            (name, s)
+        });
+        for (name, s) in scores {
+            assert!(s.correct * 100 >= s.total * 90, "{name}: accuracy below 90 %");
+            assert_eq!(s.noise_fp, 0, "{name}: false positives on noise");
+            assert!(s.median_delay_ms.unwrap() <= 200, "{name}: median delay above 200 ms");
+            assert!(s.feed_ms_p99 <= 20.0 * REDECODE_EVERY as f64, "{name}: decoding cannot keep up");
+        }
     }
 
     /// Like `decode`, but keeps every word with its confidence. The first note word is what
@@ -334,7 +341,7 @@ mod tests {
         fn srand(seed: u32);
     }
 
-    /// For each corpus clip: every decode `GrowingWindow` makes (window length, note, words with
+    /// For each clip of the dev corpus: every decode `GrowingWindow` makes (window length, note, words with
     /// confidence), its decision, and the note from decoding the whole clip at once. Replays the
     /// corpus exactly as `voice::score` does, from the same `rand()` seed (1, a fresh process's;
     /// READYBOY_DITHER_SEED overrides it), and checks both give the same confusion matrix.
@@ -361,7 +368,7 @@ mod tests {
             note
         });
 
-        let corpus = corpus_dir();
+        let [(_, corpus), _] = corpus_dirs();
         let mut paths: Vec<_> = std::fs::read_dir(&corpus).unwrap().map(|e| e.unwrap().path()).collect();
         paths.sort();
         let clips: Vec<(String, usize, Vec<i16>)> = paths
