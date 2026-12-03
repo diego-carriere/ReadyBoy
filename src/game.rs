@@ -7,12 +7,8 @@ use macroquad::rand::gen_range;
 
 /// Lowest and highest note each clef can show. Clefs: 0 G, 1 F, 2 G+F. Notes: 0 = A1, 16 = C4, 32 = E6.
 pub const CLEF_SPAN: [(u8, u8); 3] = [(12, 32), (0, 20), (0, 32)];
-/// The five levels of each clef, as (lowest, highest) note.
-pub const PRESETS: [[(u8, u8); 5]; 3] = [
-    [(16, 22), (23, 29), (26, 32), (12, 18), (12, 32)],
-    [(10, 16), (3, 9), (14, 20), (0, 6), (0, 20)],
-    [(12, 19), (8, 23), (4, 27), (0, 32), (0, 32)],
-];
+/// Range a clef starts with when it is chosen: the former level 1 of each clef.
+pub const DEFAULT_RANGE: [(u8, u8); 3] = [(16, 22), (10, 16), (12, 19)];
 /// Maximum scroll speeds; 240 is the normal one.
 pub const SPEEDS: [i32; 5] = [144, 192, 240, 300, 360];
 /// `Settings::kind` of a page game; 0 is a stream.
@@ -38,20 +34,17 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The notes of level `level` (0..=4, bounded) for the current clef.
-    pub fn with_preset(self, level: usize) -> Settings {
-        let (low, high) = PRESETS[self.clef.min(2)][level.min(4)];
-        Settings { low, high, ..self }
-    }
-
-    /// Switches clef, keeping the level when the notes are a preset and falling back to level 1 otherwise.
+    /// Switches clef; the range resets to the clef's default range.
     pub fn with_clef(self, clef: usize) -> Settings {
-        Settings { clef, ..self }.with_preset(self.preset().unwrap_or(0))
+        let (low, high) = DEFAULT_RANGE[clef.min(2)];
+        Settings { clef, low, high, ..self }
     }
 
-    /// First level whose notes match exactly.
-    pub fn preset(&self) -> Option<usize> {
-        PRESETS[self.clef.min(2)].iter().position(|&p| p == (self.low, self.high))
+    /// The same game: equal settings, except duration and speed, which a page game hides and ignores.
+    pub fn same_game(&self, other: &Settings) -> bool {
+        let (a, b) = (self, other);
+        (a.kind, a.clef, a.low, a.high, a.interval) == (b.kind, b.clef, b.low, b.high, b.interval)
+            && (a.kind == PAGE || (a.duration_ms, a.max_speed) == (b.duration_ms, b.max_speed))
     }
 
     pub fn clamped(self) -> Settings {
@@ -383,12 +376,25 @@ mod tests {
     }
 
     #[test]
-    fn presets_and_spans() {
-        assert_eq!(Settings::default().preset(), Some(0));
-        assert_eq!(Settings::default().with_clef(2).with_preset(4).preset(), Some(3)); // D3 : niv. 4 = niv. 5
-        let custom = Settings { low: 13, high: 30, ..Settings::default() };
-        assert_eq!(custom.preset(), None);
-        assert_eq!(custom.with_clef(1), Settings { clef: 1, low: 10, high: 16, ..custom });
+    fn same_game_rules() {
+        let s = Settings::default();
+        assert!(s.same_game(&s));
+        assert!(!s.same_game(&Settings { duration_ms: 60_000, ..s }));
+        assert!(!s.same_game(&Settings { interval: 3, ..s }));
+        let p = Settings { kind: PAGE, ..s };
+        assert!(p.same_game(&Settings { duration_ms: 60_000, max_speed: 144, ..p }));
+        assert!(!s.same_game(&p));
+    }
+
+    #[test]
+    fn with_clef_resets_the_range() {
+        let s = Settings::default();
+        assert_eq!((s.with_clef(1).low, s.with_clef(1).high), (10, 16));
+        assert_eq!((s.with_clef(2).low, s.with_clef(2).high), (12, 19));
+        let custom = Settings { low: 13, high: 30, ..s };
+        assert_eq!((custom.with_clef(0).low, custom.with_clef(0).high), (16, 22));
+        assert_eq!(Settings { low: 12, high: 18, ..s }.with_clef(1), Settings { clef: 1, low: 10, high: 16, ..s });
+        assert!((0..3).all(|c| { let (a, b) = DEFAULT_RANGE[c]; CLEF_SPAN[c].0 <= a && a < b && b <= CLEF_SPAN[c].1 }));
     }
 
     #[test]
@@ -414,9 +420,9 @@ mod tests {
     #[test]
     fn draws_follow_settings() {
         for clef in 0..3 {
-            for level in 0..5 {
+            for (low, high) in [DEFAULT_RANGE[clef], CLEF_SPAN[clef]] {
                 for interval in 1..=7 {
-                    let s = Settings { interval, ..Settings::default().with_clef(clef).with_preset(level) };
+                    let s = Settings { clef, low, high, interval, ..Settings::default() };
                     let mut q = Notes::new(&s);
                     let v: Vec<u8> = (0..500).map(|_| q.next()).collect();
                     assert!(v.iter().all(|&n| n >= s.low && n <= s.high));

@@ -7,7 +7,7 @@ or, in page mode, you read a whole page of notes in order against the clock.
 ## Features
 
 - Two game types: *stream* (notes scroll for a set time) and *page* (a fixed page of 120 notes, 80 on the grand staff, answered in order: each note turns green or red; you are ranked by right answers, then time). A page game asks for a bigger window so that the page stays readable.
-- G clef, F clef, or both (grand staff); five preset levels per clef.
+- G clef, F clef, or both (grand staff); named presets you can create, rename, overwrite and delete (it starts with easy, medium and hard for each clef), each with its own records.
 - Free choice of notes: drag the lowest and the highest note on the staff.
 - Four sliders: interval between notes, duration (30 s to 5 min), speed, and a metronome click (off, or 40 to 200 BPM) heard during the game. A page game only uses the interval.
 - A best score for each game type and combination of settings, and a history of games.
@@ -37,7 +37,7 @@ d=${XDG_DATA_HOME:-$HOME/.local/share}/readyboy && mkdir -p "$d" && cd "$d" && c
 The binary `target/release/readyboy` embeds its assets. It needs the speech model, and the system's C++ runtime (`libstdc++.so.6`, at least as recent as the build machine's).
 Controls: mouse, keyboard or voice. The seven notes are played with **S D F G H J K** (Do to Si, the letter is shown on each button); **Enter** starts the game from the start screen and replays from the end screen; **Esc** stands for Android's Back key (go back, cancel, quit).
 
-Voice answers are on by default (Sound dialog, "Voice answers"). The microphone is used only while a game is running: the game follows the level of the background noise (it needs half a second to start), then answers when it hears a note name, typically 200 ms of speech after you start saying it (plus the capture and decoding time). In a noisy room, such as a class, it misses more words. Without the model or a microphone the checkbox reads "Voice answers (unavailable)" and the mouse and keys work as usual. Keep the game's own sounds away from the microphone: use a headset, or PipeWire's echo-cancel module (`libpipewire-module-echo-cancel`).
+Voice answers are on by default (Settings dialog, "Voice answers"). The microphone is used only while a game is running: the game follows the level of the background noise (it needs half a second to start), then answers when it hears a note name, typically 200 ms of speech after you start saying it (plus the capture and decoding time). In a noisy room, such as a class, it misses more words. Without the model or a microphone the checkbox reads "Voice answers (unavailable)" and the mouse and keys work as usual. Keep the game's own sounds away from the microphone: use a headset, or PipeWire's echo-cancel module (`libpipewire-module-echo-cancel`).
 Settings, games and best scores are saved in an SQLite database: `$XDG_DATA_HOME/readyboy/readyboy.db`, or `~/.local/share/readyboy/readyboy.db`. A database left by the former name (`solfaread/solfaread.db`) is moved there on first start.
 
 ## Credits

@@ -243,12 +243,12 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
     }
 }
 
-/// `Some(true)` on OK, `Some(false)` on cancel: Escape (Android's back key) or, when `outside_cancels`,
-/// a click outside the dialog.
-pub fn dialog_result(m: Mouse, ok: Rect, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
+/// `Some(true)` on OK, `Some(false)` on cancel: the Cancel button, Escape (Android's back key) or, when
+/// `outside_cancels`, a click outside the dialog.
+pub fn dialog_result(m: Mouse, ok: Rect, cancel: Option<Rect>, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
     if m.clicked(ok) {
         Some(true)
-    } else if escape || (outside_cancels && m.released && !frame.contains(m.pos) && !frame.contains(m.press)) {
+    } else if escape || cancel.is_some_and(|c| m.clicked(c)) || (outside_cancels && m.released && !frame.contains(m.pos) && !frame.contains(m.press)) {
         Some(false)
     } else {
         None
@@ -266,18 +266,24 @@ pub fn modal_box(bw: f32, bh: f32, pad: f32) -> Rect {
     b
 }
 
-/// Modal dialog: dimmed screen, box, title and an OK button. Returns the area left for the content and
-/// the outcome (see `dialog_result`).
-pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32, outside_cancels: bool) -> (Rect, Option<bool>) {
+/// Modal dialog: dimmed screen, box, title, an `ok` button and an optional `cancel` one at its left. Returns the
+/// area left for the content and the outcome (see `dialog_result`).
+#[allow(clippy::too_many_arguments)]
+pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32, outside_cancels: bool, ok: &str, cancel: Option<&str>) -> (Rect, Option<bool>) {
     let pad = 24.0 * u;
     let title_h = fs * 2.6;
     let btn = vec2(140.0 * u, 52.0 * u);
     let b = modal_box(520.0 * u, title_h + content_h + btn.y + 2.0 * pad, pad);
     text(&f.bold, title, b.x + pad, b.y + title_h / 2.0, fs * 1.2, TEXT);
     draw_line(b.x, b.y + title_h, b.x + b.w, b.y + title_h, 1.0, BUTTON_DOWN);
-    let ok = Rect::new(b.x + b.w - pad - btn.x, b.y + b.h - pad - btn.y, btn.x, btn.y);
-    button_accent(f, m, ok, "OK", fs);
-    let result = dialog_result(m, ok, b, is_key_pressed(KeyCode::Escape), outside_cancels);
+    let ok_r = Rect::new(b.x + b.w - pad - btn.x, b.y + b.h - pad - btn.y, btn.x, btn.y);
+    button_accent(f, m, ok_r, ok, fs);
+    let cancel_r = cancel.map(|label| {
+        let r = Rect::new(ok_r.x - 12.0 * u - btn.x, ok_r.y, btn.x, btn.y);
+        draw_button(f, m, r, label, fs, false);
+        r
+    });
+    let result = dialog_result(m, ok_r, cancel_r, b, is_key_pressed(KeyCode::Escape), outside_cancels);
     (Rect::new(b.x + pad, b.y + title_h + pad / 2.0, b.w - 2.0 * pad, content_h), result)
 }
 
@@ -311,12 +317,16 @@ mod tests {
         let frame = Rect::new(100.0, 100.0, 200.0, 100.0);
         let ok = Rect::new(250.0, 170.0, 40.0, 20.0);
         let outside = Mouse { pos: vec2(10.0, 10.0), down: false, released: true, press: vec2(10.0, 10.0), pressed: false };
-        assert_eq!(dialog_result(outside, ok, frame, false, false), None);
-        assert_eq!(dialog_result(outside, ok, frame, false, true), Some(false));
-        assert_eq!(dialog_result(Mouse { pos: vec2(260.0, 180.0), press: vec2(260.0, 180.0), ..outside }, ok, frame, false, false), Some(true));
-        assert_eq!(dialog_result(Mouse::NONE, ok, frame, true, false), Some(false));
+        assert_eq!(dialog_result(outside, ok, None, frame, false, false), None);
+        assert_eq!(dialog_result(outside, ok, None, frame, false, true), Some(false));
+        assert_eq!(dialog_result(Mouse { pos: vec2(260.0, 180.0), press: vec2(260.0, 180.0), ..outside }, ok, None, frame, false, false), Some(true));
+        assert_eq!(dialog_result(Mouse::NONE, ok, None, frame, true, false), Some(false));
         // A press inside that ends outside (a slider drag) is not a click outside.
-        assert_eq!(dialog_result(Mouse { press: vec2(150.0, 120.0), ..outside }, ok, frame, false, true), None);
+        assert_eq!(dialog_result(Mouse { press: vec2(150.0, 120.0), ..outside }, ok, None, frame, false, true), None);
+        let cancel = Rect::new(200.0, 170.0, 40.0, 20.0);
+        let on_cancel = Mouse { pos: vec2(210.0, 180.0), press: vec2(210.0, 180.0), ..outside };
+        assert_eq!(dialog_result(on_cancel, ok, Some(cancel), frame, false, false), Some(false));
+        assert_eq!(dialog_result(on_cancel, ok, None, frame, false, false), None);
     }
 
     #[test]

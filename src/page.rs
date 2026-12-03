@@ -114,6 +114,7 @@ impl PageGame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::{CLEF_SPAN, DEFAULT_RANGE};
 
     fn game(clef: usize) -> PageGame {
         PageGame::new(Settings::default().with_clef(clef), None, 1000.0, 0)
@@ -127,8 +128,8 @@ mod tests {
     fn page_sizes() {
         assert_eq!([0, 1, 2].map(|c| game(c).total()), [120, 120, 80]);
         for clef in 0..3 {
-            for level in 0..5 {
-                let s = Settings::default().with_clef(clef).with_preset(level);
+            for (low, high) in [DEFAULT_RANGE[clef], CLEF_SPAN[clef]] {
+                let s = Settings { clef, low, high, ..Settings::default() };
                 let (g, (low, high)) = (PageGame::new(s, None, 0.0, 0), (s.low, s.high));
                 assert_eq!(g.settings.kind, PAGE);
                 assert!((0..g.total()).all(|i| g.note(i).is_some_and(|(n, bad)| (low..=high).contains(&n) && !bad)));
