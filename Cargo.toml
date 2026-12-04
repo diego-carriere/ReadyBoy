@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 cpal = "0.18"
 macroquad = { version = "0.4.16", features = ["audio"] }
+midir = "0.11"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 vosk = "0.3.1"
 

@@ -6,6 +6,7 @@ mod record;
 mod staff;
 mod start;
 mod ui;
+mod midi;
 mod voice;
 mod vosk_engine;
 
@@ -23,6 +24,7 @@ use page::PageGame;
 use staff::{draw_page, draw_zone};
 use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
+use midi::Midi;
 use voice::Voice;
 
 /// The speech engine. To swap it, implement `voice::SpeechEngine` in a new file and point this at its loader.
@@ -495,7 +497,7 @@ fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &st
     (home || is_key_pressed(KeyCode::Escape)).then_some(false)
 }
 
-/// The microphone is captured only while a game is running.
+/// A game (stream or page) is running: the microphone listens and the metronome ticks only then.
 fn listens(screen: &Screen) -> bool {
     match screen {
         Screen::Game(g, _) => !g.stopped,
@@ -504,7 +506,7 @@ fn listens(screen: &Screen) -> bool {
     }
 }
 
-fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, voiced: Option<usize>) -> Option<Screen> {
+fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, voiced: Option<usize>, played: Option<u8>) -> Option<Screen> {
     if is_key_pressed(KeyCode::Escape) && !g.stopped {
         if !g.answers.is_empty() {
             record(db, g, preset, false);
@@ -526,12 +528,13 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
     top_bar(&a.fonts, tr, g, l.top, u);
     draw_zone(&a.fonts, g, &notes, l.band, l.ratio);
     let m = if mouse_enabled(g.stopped, g.elapsed_ms()) { Mouse::now() } else { Mouse::NONE };
-    // Several answers in one frame (mouse, keys, voice): the highest note wins.
+    // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if g.stopped { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
     let voiced = voiced.filter(|_| !g.stopped);
+    let keyboard = played.filter(|_| !g.stopped).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     for (k, (r, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
         let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
-        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) {
+        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -546,7 +549,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
 }
 
 /// Same frame order as `game_screen`: the answer remembered from the last frame, drawing, then the note buttons.
-fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, voiced: Option<usize>) -> Option<Screen> {
+fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, voiced: Option<usize>, played: Option<u8>) -> Option<Screen> {
     let now = now_ms();
     let quit = |g: &PageGame| {
         if !g.answers.is_empty() {
@@ -578,14 +581,15 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         text(&f.bold, value, p.x, y + 30.0 * u, 28.0 * u, TEXT);
     }
     draw_page(f, g, l.page, l.ratio);
-    // Several answers in one frame (mouse, keys, voice): the highest note wins.
+    // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if done { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
     let voiced = voiced.filter(|_| !done);
+    let keyboard = played.filter(|_| !done).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     let bh = l.keys.h / 7.0;
     for (k, name) in SOLFEGE.iter().enumerate() {
         let r = Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0));
         let lit = !done && is_key_down(NOTE_KEYS[k]);
-        if note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) {
+        if note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -639,6 +643,7 @@ async fn main() {
     let mut screen = Screen::Start;
     let mut last_size = vec2(screen_width(), screen_height());
     let mut voice: Option<Voice> = None;
+    let mut midi: Option<Midi> = None;
     loop {
         let want_voice = db.flag_or("voice", true);
         if want_voice != voice.is_some() {
@@ -648,9 +653,15 @@ async fn main() {
             v.set_listening(listens(&screen));
         }
         let voiced = voice.as_mut().and_then(Voice::update);
+        if db.flag_or("midi", true) != midi.is_some() {
+            midi = midi.is_none().then(Midi::default);
+        }
+        if let Some(m) = &mut midi {
+            m.set_listening(listens(&screen));
+        }
+        let played = midi.as_mut().and_then(Midi::update);
         a.volume = volume(&db, "note_volume");
-        // No click in a page game: nothing scrolls to a tempo.
-        let tick = metronome_to_play(matches!(&screen, Screen::Game(g, _) if !g.stopped), db.flag("mute"), db.setting("metronome"));
+        let tick = metronome_to_play(listens(&screen), db.flag("mute"), db.setting("metronome"));
         if tick != a.ticking {
             if let Some(i) = a.ticking {
                 stop_sound(&a.clicks[i]);
@@ -677,8 +688,8 @@ async fn main() {
         let next = match &mut screen {
             Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::Stats(st) => stats_screen(&a, tr, st),
-            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, voiced),
-            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, voiced),
+            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, voiced, played),
+            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, voiced, played),
         };
         if let Some(next) = next {
             screen = next;

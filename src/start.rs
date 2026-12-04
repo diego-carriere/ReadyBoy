@@ -1,5 +1,5 @@
 //! The start screen: game type, clef, presets, note range with draggable ends, four sliders (only the interval
-//! for a page game), best score and GO.
+//! and the metronome for a page game), best score and GO.
 
 use macroquad::prelude::*;
 
@@ -36,9 +36,9 @@ pub struct Start {
     selected: Option<i64>,
     /// The end being dragged and the settings before the drag, to restore on Escape.
     drag: Option<(End, Settings)>,
-    /// The Settings window when open: (mute, mute the duck, voice answers), then the note and metronome volumes
+    /// The Settings window when open: (mute, mute the duck, voice answers, MIDI keyboard, exact octave), then the note and metronome volumes
     /// as slider steps 0..=10.
-    sound: Option<([bool; 3], [usize; 2])>,
+    sound: Option<([bool; 5], [usize; 2])>,
     /// Best score for these settings and preset, recomputed only when they change.
     best: Option<(Settings, Option<i64>, Option<Best>)>,
     /// Metronome slider step: 0 = off, `k` = `TEMPOS[k - 1]`. Not part of `Settings`: best scores ignore it.
@@ -349,7 +349,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
                 next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0 } }));
             } else {
-                let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true)];
+                let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true), db.flag_or("midi", true), db.flag_or("midi_octave", true)];
                 st.sound = Some((flags, VOLUMES.map(|k| (crate::volume(db, k) * 10.0).round() as usize)));
             }
         }
@@ -475,12 +475,14 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
     slider(f, m, col(0.0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
     let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
-    // A page does not scroll and has no clock: duration, speed and metronome are hidden and kept for stream.
+    // A page does not scroll and has no clock: duration and speed are hidden and kept for stream.
     if !page {
         slider(f, m, col(1.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
         slider(f, m, col(2.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
-        slider(f, m, col(3.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     }
+    // The metronome belongs to neither game type: next to the interval on a page, in the last column for stream.
+    let metro = col(if page { 1.0 } else { 3.0 });
+    slider(f, m, metro, tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
 
     // The settings and the presets may have changed above: the active preset is read again.
@@ -527,15 +529,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     if open == Open::Dialog && let Some((flags, volumes)) = &mut st.sound {
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
-        let (area, result) = dialog(f, live, tr.settings, row * 3.0 + 140.0 * u, fs, u, true, "OK", None);
+        let (area, result) = dialog(f, live, tr.settings, row * 5.0 + 140.0 * u, fs, u, true, "OK", None);
         let voice_label = if matches!(voice, Some(VoiceState::Unavailable(_))) { tr.voice_unavailable } else { tr.voice };
-        for (i, label) in [tr.mute, tr.mute_duck, voice_label].into_iter().enumerate() {
+        for (i, label) in [tr.mute, tr.mute_duck, voice_label, tr.midi, tr.midi_octave].into_iter().enumerate() {
             checkbox(f, live, Rect::new(area.x, area.y + i as f32 * row, area.w, row), label, &mut flags[i], fs);
         }
         // Mute silences every sound: its volumes are greyed and locked.
         let muted = flags[0];
         for (i, label) in [tr.note_volume, tr.metronome_volume].into_iter().enumerate() {
-            let r = Rect::new(area.x, area.y + row * 3.0 + i as f32 * 70.0 * u, area.w, 62.0 * u);
+            let r = Rect::new(area.x, area.y + row * 5.0 + i as f32 * 70.0 * u, area.w, 62.0 * u);
             let v = &mut volumes[i];
             slider(f, if muted { Mouse::NONE } else { live }, r, label, &format!("{}%", *v * 10), ("0%", "100%"), 11, v, u);
             if muted {
@@ -546,6 +548,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             db.set_setting("mute", flags[0].into());
             db.set_setting("mute_duck", flags[1].into());
             db.set_setting("voice", flags[2].into());
+            db.set_setting("midi", flags[3].into());
+            db.set_setting("midi_octave", flags[4].into());
             for (k, v) in VOLUMES.into_iter().zip(*volumes) {
                 db.set_setting(k, v as i64 * 10);
             }

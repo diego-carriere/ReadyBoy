@@ -9,9 +9,10 @@ or, in page mode, you read a whole page of notes in order against the clock.
 - Two game types: *stream* (notes scroll for a set time) and *page* (a fixed page of 120 notes, 80 on the grand staff, answered in order: each note turns green or red; you are ranked by right answers, then time). A page game asks for a bigger window so that the page stays readable.
 - G clef, F clef, or both (grand staff); named presets you can create, rename, overwrite and delete (it starts with easy, medium and hard for each clef), each with its own records.
 - Free choice of notes: drag the lowest and the highest note on the staff.
-- Four sliders: interval between notes, duration (30 s to 5 min), speed, and a metronome click (off, or 40 to 200 BPM) heard during the game. A page game only uses the interval.
+- Four sliders: interval between notes, duration (30 s to 5 min), speed, and a metronome click (off, or 40 to 200 BPM) heard during the game. A page game only uses the interval and the metronome.
 - A best score for each game type and combination of settings, and a history of games.
 - Sound: muted, or only the "duck" played on wrong answers; note and metronome volumes.
+- MIDI keyboard: answer with the matching key of a MIDI keyboard (white keys A1 to E6; "Exact octave" can be switched off to only match the note name).
 - Voice answers: say the note name in French ("do", "ré", "mi", "fa", "sol", "la", "si") instead of clicking it.
 
 ## Build, run, test

@@ -30,7 +30,7 @@ Today every game is a *stream*: notes scroll along one staff for a set time. The
 - **End.** After the last answer the game stops and the end panel shows. It looks like the stream's panel plus the time spent. Replay (Enter or button) starts a new page; Escape goes back to the start screen. Escape during a game abandons it, as today.
 - **Chronometer.** Starts when the game starts, stops at the last answer, counts up, shown live as `m:ss` (call: tenths only in the end panel).
 - **Score and best result.** Score = number of right answers. Ranking for "best for these settings": most right answers first, then shortest time. Best is among finished page games at exactly the same settings.
-- **Settings hidden for page:** duration, speed and metronome (call: with no scrolling a tempo click has no role; the stored metronome setting is kept for stream, and no click plays in page mode). Interval, clef, level presets and the note range stay.
+- **Settings hidden for page:** duration and speed (kept for stream). The metronome belongs to neither game type: its slider shows for both and it clicks during a running page game too. Interval, clef, level presets and the note range stay.
 
 ## Screens
 

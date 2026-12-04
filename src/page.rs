@@ -80,6 +80,11 @@ impl PageGame {
         self.notes.get(i32::try_from(i).ok()?)
     }
 
+    /// The note waiting for an answer, `None` once the page is done.
+    pub fn current_note(&self) -> Option<u8> {
+        self.note(self.cursor).map(|(n, _)| n)
+    }
+
     /// Remembers a note button press; only the last one before the next frame counts.
     pub fn press(&mut self, key: usize) {
         self.key = Some(key);

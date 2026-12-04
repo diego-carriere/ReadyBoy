@@ -278,6 +278,11 @@ impl Game {
         self.key = Some(key);
     }
 
+    /// The note waiting for an answer.
+    pub fn current_note(&self) -> Option<u8> {
+        self.notes.get(self.current).map(|(n, _)| n)
+    }
+
     /// Applies the remembered press; returns (right answer, note answered) so the caller can play a sound.
     pub fn apply_key(&mut self) -> Option<(bool, u8)> {
         let key = self.key.take()?;

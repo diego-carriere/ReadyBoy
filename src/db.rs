@@ -473,6 +473,7 @@ mod tests {
         assert!(db.flag_or("voice", true));
         db.set_setting("voice", 0);
         assert!(!db.flag_or("voice", true));
+        assert!(db.flag_or("midi", true) && db.flag_or("midi_octave", true));
     }
 
     fn rec(t: i64, s: Settings, score: i32, finished: bool) -> GameRecord<'static> {
