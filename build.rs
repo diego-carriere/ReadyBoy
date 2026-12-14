@@ -15,5 +15,7 @@ fn main() {
         dir.display()
     );
     println!("cargo:rustc-link-search=native={}", dir.display());
+    // vosk before stdc++: under --as-needed, a stdc++ placed before the vosk crate's -lvosk was dropped (rustc 1.93).
+    println!("cargo:rustc-link-lib=static=vosk");
     println!("cargo:rustc-link-lib=dylib=stdc++");
 }
