@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::game::{CLEF_SPAN, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
-use crate::page::{LINE_X0, MEASURE_W, MEASURES, PAGE_W, PageGame, line_h, lines, note_pos};
+use crate::page::{LINE_X0, MEASURE_W, MEASURES, PAD, PAGE_W, PageGame, line_h, lines, note_pos};
 use crate::ui::*;
 
 pub const LINES: [f32; 5] = [35.0, 42.0, 49.0, 56.0, 63.0];
@@ -125,7 +125,7 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
 /// A page game: paper, each line's staves, clef and barlines, then the notes in ink, green when answered right,
 /// red when wrong; the cursor note is highlighted. `page` is the page itself, `PAGE_W` x `page_h` units.
 pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32) {
-    let (clef, pad) = (g.settings.clef, 8.0 * ratio);
+    let (clef, pad) = (g.settings.clef, PAD * ratio);
     let (staves, lh) = (staves_of(clef), line_h(clef));
     draw_rectangle(page.x - pad, page.y - pad, page.w + 2.0 * pad, page.h + 2.0 * pad, PAPER);
     let s = Staff { x0: page.x, bottom: page.bottom(), ratio };

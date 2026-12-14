@@ -1,5 +1,5 @@
-//! The start screen: game type, clef, presets, note range with draggable ends, four sliders (only the interval
-//! and the metronome for a page game), best score and GO.
+//! The start screen: presets, a collapsible "Game settings" section (game type, clef, note range with draggable
+//! ends, three sliders, only the interval for a page game), then the metronome, best score and GO.
 
 use macroquad::prelude::*;
 
@@ -45,13 +45,15 @@ pub struct Start {
     metronome: usize,
     editing: Option<Editing>,
     confirm: Option<Confirm>,
+    /// The "Game settings" section is open. Closed at each launch.
+    open: bool,
     /// The last click on a preset: (its id, when), to spot a double click.
     last_click: Option<(i64, f64)>,
 }
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, last_click: None }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -435,60 +437,79 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
     }
 
-    let tw = (cw - 32.0 * u) / 3.0;
-    let clef_x = x0 + tw + 32.0 * u;
-    label(x0, 154.0 + e, tr.kind_label);
-    label(clef_x, 154.0 + e, tr.clef_label);
-    segmented(f, m, Rect::new(x0, (174.0 + e) * u, tw, 60.0 * u), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
+    // The "Game settings" header; what follows it is shifted down by `d` units.
+    let hdr = Rect::new(x0, (154.0 + e) * u, cw, 28.0 * u);
+    let hover = hdr.contains(m.pos);
+    draw_rectangle(hdr.x, hdr.y, hdr.w, hdr.h, if hover { BUTTON } else { SURFACE });
+    let (cy, fg) = (hdr.y + hdr.h / 2.0, if hover { TEXT } else { TEXT_DIM });
+    let (tx, ty) = (hdr.x + 12.0 * u, 5.0 * u);
+    if st.open {
+        draw_triangle(vec2(tx - ty, cy - 0.6 * ty), vec2(tx + ty, cy - 0.6 * ty), vec2(tx, cy + 0.8 * ty), fg);
+    } else {
+        draw_triangle(vec2(tx - 0.6 * ty, cy - ty), vec2(tx - 0.6 * ty, cy + ty), vec2(tx + 0.8 * ty, cy), fg);
+    }
+    text(&f.regular, &tr.game_settings.to_uppercase(), tx + 16.0 * u, cy, 14.0 * u, fg);
+    // A drag is over before the section can close under it.
+    if m.clicked(hdr) && st.drag.is_none() {
+        st.open = !st.open;
+    }
+    let d = e + 32.0;
     let page = st.settings.kind == PAGE;
-    let mut clef = st.settings.clef;
-    let clefs = [("\u{1D11E}", tr.clefs[0]), ("\u{1D122}", tr.clefs[1]), ("\u{1D11E}\u{1D122}", tr.clefs[2])];
-    segmented(f, m, Rect::new(clef_x, (174.0 + e) * u, cw - tw - 32.0 * u, 60.0 * u), &clefs, &mut clef, u);
-    if clef != st.settings.clef {
-        st.settings = st.settings.with_clef(clef);
-    }
-
-    let count = st.settings.high - st.settings.low + 1;
-    label(x0, 242.0 + e, tr.notes_label);
-    let lw = text_width(&f.regular, &tr.notes_label.to_uppercase(), 14.0 * u);
-    text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, (253.0 + e) * u, 14.0 * u, TEXT_DIM);
-    let band = row(264.0 + e, 502.0 - 264.0 - e);
-    let ratio = band.h * 0.9 / if st.settings.clef == 2 { 200.0 } else { 100.0 };
-    if let Some((end, before)) = st.drag {
-        if m.down {
-            st.settings = drag_to(before, end, note_at_px(band, before.clef, ratio, m.pos.y));
-        } else {
-            st.drag = None;
-        }
-    } else if m.pressed {
-        let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
-        let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= 12.0 * u);
-        if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
-            st.drag = Some((end, st.settings));
-        }
-    }
-    draw_ambitus(f, band, &st.settings, ratio);
-
     let colw = (cw - 3.0 * 32.0 * u) / 4.0;
-    let col = |i: f32| Rect::new(x0 + i * (colw + 32.0 * u), 514.0 * u, colw, 70.0 * u);
-    let s = st.settings;
-    let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
-    slider(f, m, col(0.0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
-    let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
-    // A page does not scroll and has no clock: duration and speed are hidden and kept for stream.
-    if !page {
-        slider(f, m, col(1.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
-        slider(f, m, col(2.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+    let col = |i: f32, y: f32| Rect::new(x0 + i * (colw + 32.0 * u), y * u, colw, 70.0 * u);
+    if st.open {
+        let tw = (cw - 32.0 * u) / 3.0;
+        let clef_x = x0 + tw + 32.0 * u;
+        label(x0, 154.0 + d, tr.kind_label);
+        label(clef_x, 154.0 + d, tr.clef_label);
+        segmented(f, m, Rect::new(x0, (174.0 + d) * u, tw, 60.0 * u), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
+        let mut clef = st.settings.clef;
+        let clefs = [("\u{1D11E}", tr.clefs[0]), ("\u{1D122}", tr.clefs[1]), ("\u{1D11E}\u{1D122}", tr.clefs[2])];
+        segmented(f, m, Rect::new(clef_x, (174.0 + d) * u, cw - tw - 32.0 * u, 60.0 * u), &clefs, &mut clef, u);
+        if clef != st.settings.clef {
+            st.settings = st.settings.with_clef(clef);
+        }
+
+        let count = st.settings.high - st.settings.low + 1;
+        label(x0, 242.0 + d, tr.notes_label);
+        let lw = text_width(&f.regular, &tr.notes_label.to_uppercase(), 14.0 * u);
+        text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, (253.0 + d) * u, 14.0 * u, TEXT_DIM);
+        let band = row(264.0 + d, 508.0 - 264.0 - d);
+        let ratio = band.h * 0.9 / if st.settings.clef == 2 { 200.0 } else { 100.0 };
+        if let Some((end, before)) = st.drag {
+            if m.down {
+                st.settings = drag_to(before, end, note_at_px(band, before.clef, ratio, m.pos.y));
+            } else {
+                st.drag = None;
+            }
+        } else if m.pressed {
+            let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
+            let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= 12.0 * u);
+            if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
+                st.drag = Some((end, st.settings));
+            }
+        }
+        draw_ambitus(f, band, &st.settings, ratio);
+
+        let s = st.settings;
+        let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
+        slider(f, m, col(0.0, 516.0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
+        let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
+        // A page does not scroll and has no clock: duration and speed are hidden and kept for stream.
+        if !page {
+            slider(f, m, col(1.0, 516.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
+            slider(f, m, col(2.0, 516.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+        }
+        st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
     }
-    // The metronome belongs to neither game type: next to the interval on a page, in the last column for stream.
-    let metro = col(if page { 1.0 } else { 3.0 });
-    slider(f, m, metro, tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
-    st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
 
     // The settings and the presets may have changed above: the active preset is read again.
     let presets = db.presets();
     let current = active(st.selected, &presets, &st.settings);
-    let go = Rect::new(x0 + cw - 170.0 * u, 604.0 * u, 170.0 * u, 62.0 * u);
+    // The metronome belongs to neither game type: it sits on the GO row, which rises under the header when closed.
+    let go_y = if st.open { 610.0 } else { 202.0 + e };
+    slider(f, m, col(0.0, go_y - 4.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
+    let go = Rect::new(x0 + cw - 170.0 * u, go_y * u, 170.0 * u, 62.0 * u);
     let value = best_label(st.best(db, current));
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
     let vx = go.x - 24.0 * u - vw;

@@ -69,7 +69,7 @@ The values below come from the mockups. They are **starting values**: the builde
 | interface background | `#15171c` |
 | buttons / pressed buttons | `#262a33` / `#343946` |
 | text / secondary text | `#eef0f4` / `#9aa1b0` |
-| accent (selection, GO, time bar) | amber `#ffbe46` |
+| accent (selection, GO) | amber `#ffbe46` |
 | "paper" strip / ink / staff lines | `#fbf8f1` / `#141414` / `#2a2a2a` |
 | bar where the note waits | `#b9b2a3` |
 | highlight of the current note | amber at 20% opacity |
@@ -92,7 +92,7 @@ The values below come from the mockups. They are **starting values**: the builde
   - right answer: green halo around the answered note, which fades in about 250 ms;
   - wrong answer: red note with its name and the duck, as today;
   - a note button lights up while it is held down, with the mouse as well as the keyboard.
-- **Time bar:** a thin bar at the top, filled in amber according to the remaining time, which turns red in the last 10 seconds. The remaining time is shown as `m:ss` on the right, the score with the label "Score" on the left.
+- **Score and time:** no time bar. One line on the paper, above the staff, in black: the score with the label "Score" on the left, the remaining time as `m:ss` (label "Time") on the right, which turns red in the last 10 seconds. The page game has the same line ("Notes" answered/total on the left, "Time" counting up on the right).
 - **Sizes:** everything follows the window size. The text size changes in steps (audit fix 3: round in steps of 8 px and pass the remainder as `font_scale`), with a readable minimum. The note buttons take the full width, so the "Big buttons" setting disappears. The virtual DPI of 65 mm and the millimetre layout algorithm (`layout()`) also disappear.
 - **Narrow window:** it stays playable. The visible width never goes below `START_X + 2·SPACING` units; if needed, the staff shrinks (code review, point 1).
 - No transition between screens.
@@ -110,18 +110,19 @@ See `start.png`, `start-and-end.png`, `game.png`, `page.png` and `page-end.png`.
 - **Notes:** a paper strip with the clef's staff. All the possible notes are drawn on it as a rising scale, on a light amber background. The lowest and the highest are in amber and are dragged with the mouse (one note at a time, natural notes only). You cannot go below 2 notes.
   - As soon as the notes no longer match a preset, no preset is selected. Conversely, notes that exactly match a preset select it.
   - In G + F, the strip shows both staves, with the same two handles.
-- **Four sliders:**
+- **Game settings:** a collapsible section under the presets, closed at each launch: type, clef, notes and the three sliders below. The presets, the metronome, the best score and GO stay outside it.
+- **Sliders:**
   - "Interval between notes", from "stepwise" to "big leaps", with the interval shown (second … octave);
   - "Duration", shown as `m:ss` or in minutes;
   - "Speed", from "very slow" to "very fast";
-  - "Metronome", from "off" to "200 BPM" (off, then 40 to 200 BPM by 10): a click heard during the game, with no effect on the rules or the best scores.
-- In page mode only "Interval between notes" is shown: duration, speed and metronome have no role there (their values are kept for stream).
+- "Metronome", from "off" to "200 BPM" (off, then 40 to 200 BPM by 10), on the row of the best score and GO, outside the section: a click heard during the game, with no effect on the rules or the best scores.
+- In page mode only "Interval between notes" is shown in the section: duration and speed have no role there (their values are kept for stream); the metronome stays.
 - At the bottom: "Best for these settings N" (for a page: "N · m:ss.t", right answers and time), or a dash if there is none, and a big "GO!" button marked "Enter".
 - The last settings are remembered: saved in the database on clicking GO, read back at startup. Esc quits the app.
 
-**Game:** top bar, paper strip, row of 7 buttons. Each button carries its keyboard key in a corner. Esc abandons the game, which is saved as abandoned, and goes back to the start screen.
+**Game:** paper strip with the score and time line above the staff, row of 7 buttons. With a MIDI keyboard connected the row is not shown, and the staff takes its place. Each button carries its keyboard key in a corner. Esc abandons the game, which is saved as abandoned, and goes back to the start screen.
 
-**Page game** (`page.png`): the page fills the middle of the screen: 6 lines of 5 measures of 4 notes (4 lines of two staves in G + F), a clef at the start of each line. Left panel: "Quit" (Esc), "Notes" answered/total, "Time" counting up as `m:ss`. Right: the seven note buttons stacked, Do at the top. The cursor note has the amber highlight; an answered note turns green (right) or red with its name (wrong), and the cursor moves on. No metronome click. Starting a page game asks for a window big enough for 10 px between staff lines (the window manager may give less; the page then only gets smaller); the window keeps that size afterwards.
+**Page game** (`page.png`): the page fills the middle of the screen: 6 lines of 5 measures of 4 notes (4 lines of two staves in G + F), a clef at the start of each line. Above the page, on the paper: "Notes" answered/total and "Time" counting up as `m:ss`. No Quit button (Esc abandons the game). Right: the seven note buttons stacked, Do at the top (not shown with a MIDI keyboard connected). The cursor note has the amber highlight; an answered note turns green (right) or red with its name (wrong), and the cursor moves on. No metronome click. Starting a page game asks for a window big enough for 10 px between staff lines (the window manager may give less; the page then only gets smaller); the window keeps that size afterwards.
 
 **End of game:** a panel over the dimmed game screen.
 

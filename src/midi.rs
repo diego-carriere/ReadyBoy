@@ -41,6 +41,8 @@ pub struct Midi {
     tx: Sender<u8>,
     rx: Receiver<u8>,
     listening: bool,
+    /// A keyboard was connected when listening last started (any port but ALSA's "Midi Through" loopback).
+    keyboard: bool,
     /// No sequencer client could be created: final, logged once.
     unavailable: bool,
 }
@@ -49,7 +51,7 @@ impl Default for Midi {
     /// Opens nothing: the ports are scanned each time listening starts.
     fn default() -> Midi {
         let (tx, rx) = channel();
-        Midi { connections: Vec::new(), tx, rx, listening: false, unavailable: false }
+        Midi { connections: Vec::new(), tx, rx, listening: false, keyboard: false, unavailable: false }
     }
 }
 
@@ -63,6 +65,10 @@ impl Midi {
         self.listening = on;
         self.connections.clear();
         while self.rx.try_recv().is_ok() {}
+        if on {
+            // Kept after the game ends, so that the layout does not change under the score panel.
+            self.keyboard = false;
+        }
         if on && !self.unavailable {
             self.connect_all();
         }
@@ -70,15 +76,19 @@ impl Midi {
 
     fn connect_all(&mut self) {
         let client = |what: &str| MidiInput::new(&format!("readyboy {what}"));
-        let ports = match client("scan") {
-            Ok(probe) => probe.ports(),
+        let (ports, names) = match client("scan") {
+            Ok(probe) => {
+                let ports = probe.ports();
+                let names: Vec<String> = ports.iter().map(|p| probe.port_name(p).unwrap_or_default()).collect();
+                (ports, names)
+            }
             Err(e) => {
                 warn(format!("MIDI keyboard unavailable: {e}"));
                 self.unavailable = true;
                 return;
             }
         };
-        for port in &ports {
+        for (port, name) in ports.iter().zip(&names) {
             let tx = self.tx.clone();
             let connected = client("input").map_err(|e| e.to_string()).and_then(|input| {
                 let on_message = move |_, msg: &[u8], _: &mut ()| {
@@ -89,10 +99,19 @@ impl Midi {
                 input.connect(port, "keys", on_message, ()).map_err(|e| e.to_string())
             });
             match connected {
-                Ok(c) => self.connections.push(c),
+                Ok(c) => {
+                    self.connections.push(c);
+                    // shortcut: any other virtual port (a software synth) also counts as a piano; filter by name if it matters.
+                    self.keyboard |= !name.starts_with("Midi Through");
+                }
                 Err(e) => warn(format!("MIDI port skipped: {e}")),
             }
         }
+    }
+
+    /// A keyboard was connected when listening last started.
+    pub fn keyboard(&self) -> bool {
+        self.keyboard
     }
 
     /// The note played since the last call, if listening (the last one wins).

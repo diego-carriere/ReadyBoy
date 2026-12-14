@@ -10,6 +10,8 @@ pub const MEASURE_W: f32 = NOTES_PER_MEASURE as f32 * NOTE_DX;
 /// Left edge of the first measure: the clef (40) and a gap.
 pub const LINE_X0: f32 = 46.0;
 pub const PAGE_W: f32 = LINE_X0 + MEASURES as f32 * MEASURE_W;
+/// Paper around the page, in units.
+pub const PAD: f32 = 8.0;
 /// Offset of a measure's first note from its left barline.
 const NOTE_X0: f32 = 9.0;
 

@@ -6,7 +6,7 @@ pub struct Tr {
     pub kind_label: &'static str,
     /// Game types: stream, page.
     pub kinds: [&'static str; 2],
-    pub quit: &'static str,
+    pub game_settings: &'static str,
     pub time: &'static str,
     pub clef_label: &'static str,
     pub presets: &'static str,
@@ -67,7 +67,7 @@ pub static EN: Tr = Tr {
     score: "Score",
     kind_label: "Type",
     kinds: ["Stream", "Page"],
-    quit: "Quit",
+    game_settings: "Game settings",
     time: "Time",
     clef_label: "Clef",
     presets: "Presets",

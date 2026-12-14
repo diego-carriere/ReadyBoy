@@ -60,7 +60,8 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Game screen geometry in pixels: top bar, staff band and the row of seven note buttons.
+/// Game screen geometry in pixels: the header and the staff band (one sheet of paper) and the row of seven note
+/// buttons, which has no room when a MIDI keyboard answers instead.
 struct GameLayout {
     top: Rect,
     band: Rect,
@@ -69,58 +70,68 @@ struct GameLayout {
     ratio: f32,
 }
 
-fn game_layout(w: f32, h: f32, both: bool) -> GameLayout {
+/// Height of the score and time line on the paper, in units.
+const HEADER_H: f32 = 32.0;
+
+fn game_layout(w: f32, h: f32, both: bool, buttons: bool) -> GameLayout {
     let u = unit(w, h);
     let (m, gap) = (18.0 * u, 9.0 * u);
-    let top = Rect::new(m, m, (w - 2.0 * m).max(0.0), 32.0 * u);
+    let top = Rect::new(m, m, (w - 2.0 * m).max(0.0), HEADER_H * u);
     let kw = (w - 2.0 * m).max(0.0);
-    let kh = (0.16 * h).min(0.75 * kw / 7.0);
+    let kh = if buttons { (0.16 * h).min(0.75 * kw / 7.0) } else { 0.0 };
     let keys = Rect::new(m, (h - m - kh).max(0.0), kw, kh);
-    let by = top.bottom() + gap;
-    let band = Rect::new(m, by, kw, (keys.y - gap - by).max(1.0));
+    let bottom = if buttons { keys.y - gap } else { keys.y };
+    let band = Rect::new(m, top.bottom(), kw, (bottom - top.bottom()).max(1.0));
     // Capped so that a narrow window still shows the start bar and two notes.
     let ratio = (band.h / if both { 200.0 } else { 100.0 }).min(w / (START_X + 2.0 * SPACING));
     GameLayout { top, band, keys, ratio }
 }
 
-/// Page screen geometry in pixels: the left panel, the page itself (centred between the panels) and the column
-/// of note buttons.
+/// Page screen geometry in pixels: the header and the page (one sheet of paper, centred) and, unless a MIDI
+/// keyboard answers, the column of note buttons.
 struct PageLayout {
-    left: Rect,
+    top: Rect,
     page: Rect,
     keys: Rect,
+    /// The room left for the sheet, header included.
+    free: Rect,
     /// Pixels per staff unit.
     ratio: f32,
 }
 
-fn page_layout(w: f32, h: f32, clef: usize) -> PageLayout {
+fn page_layout(w: f32, h: f32, clef: usize, buttons: bool) -> PageLayout {
     let u = unit(w, h);
     let m = 18.0 * u;
     let ih = (h - 2.0 * m).max(0.0);
-    let left = Rect::new(m, m, 150.0 * u, ih);
-    let keys = Rect::new((w - m - 130.0 * u).max(0.0), m, 130.0 * u, ih);
-    let free = Rect::new(left.right() + m, m, (keys.x - m - left.right() - m).max(0.0), ih);
-    let ratio = (free.w / page::PAGE_W).min(free.h / page::page_h(clef));
-    let (pw, ph) = (page::PAGE_W * ratio, page::page_h(clef) * ratio);
-    let page = Rect::new(free.x + (free.w - pw) / 2.0, free.y + (free.h - ph) / 2.0, pw, ph);
-    PageLayout { left, page, keys, ratio }
+    let kw = if buttons { 130.0 * u } else { 0.0 };
+    let keys = Rect::new((w - m - kw).max(0.0), m, kw, ih);
+    let right = if buttons { keys.x - m } else { w - m };
+    let free = Rect::new(m, m, (right - m).max(0.0), ih);
+    let (hdr, pad) = (HEADER_H * u, 2.0 * page::PAD);
+    let ratio = (free.w / (page::PAGE_W + pad)).min((free.h - hdr) / (page::page_h(clef) + pad)).max(0.0);
+    let (pw, ph, pad) = (page::PAGE_W * ratio, page::page_h(clef) * ratio, page::PAD * ratio);
+    let sheet_top = (free.y + (free.h - ph - 2.0 * pad - hdr) / 2.0).max(free.y);
+    let x = free.x + (free.w - pw) / 2.0;
+    let top = Rect::new(x - pad, sheet_top, pw + 2.0 * pad, hdr);
+    let page = Rect::new(x, top.bottom() + pad, pw, ph);
+    PageLayout { top, page, keys, free, ratio }
 }
 
 /// Legible page: 10 px between staff lines (7 units).
 const PAGE_MIN_RATIO: f32 = 10.0 / 7.0;
 
 /// A window size at least `w` x `h` whose page reaches `PAGE_MIN_RATIO`; `None` when this one already does.
-/// The panels grow with the window, so the missing room is added again until it fits.
+/// The margins and the header grow with the window, so the missing room is added again until it fits.
 fn page_window_size(clef: usize, w: f32, h: f32) -> Option<(f32, f32)> {
     let (mut tw, mut th) = (w.max(1.0), h.max(1.0));
     for _ in 0..16 {
-        let l = page_layout(tw, th, clef);
+        let l = page_layout(tw, th, clef, true);
         if l.ratio >= PAGE_MIN_RATIO {
             break;
         }
-        let free_w = l.keys.x - l.left.right() - 2.0 * l.left.y;
-        tw += (page::PAGE_W * PAGE_MIN_RATIO - free_w).max(0.0);
-        th += (page::page_h(clef) * PAGE_MIN_RATIO - l.left.h).max(0.0);
+        let pad = 2.0 * page::PAD;
+        tw += ((page::PAGE_W + pad) * PAGE_MIN_RATIO - l.free.w).max(0.0);
+        th += ((page::page_h(clef) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
     }
     (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
 }
@@ -222,7 +233,7 @@ fn unix_now() -> i64 {
 fn start_game(db: &Db, s: Settings, preset: Option<i64>) -> Screen {
     let best = db.best(&s, preset);
     if s.kind != PAGE {
-        let l = game_layout(screen_width(), screen_height(), s.clef == 2);
+        let l = game_layout(screen_width(), screen_height(), s.clef == 2, true);
         return Screen::Game(Box::new(Game::new(s, best.map(|b| b.0), view_w(&l), now_ms(), unix_now())), preset);
     }
     if let Some((w, h)) = page_window_size(s.clef, screen_width(), screen_height()) {
@@ -435,24 +446,15 @@ fn volume(db: &Db, key: &str) -> f32 {
     db.setting(key).unwrap_or(50).clamp(0, 100) as f32 / 100.0
 }
 
-/// Score, time bar (red in the last seconds) and remaining time.
-fn top_bar(f: &Fonts, tr: &Tr, g: &Game, r: Rect, u: f32) {
-    let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
-    let label = remaining_label(remaining);
-    let (small, big) = (14.0 * u, 24.0 * u);
-    let sw = text_width(&f.regular, tr.score, small);
-    text(&f.regular, tr.score, r.x, r.y + r.h / 2.0, small, TEXT_DIM);
-    let score_x = r.x + sw + 10.0 * u;
-    text(&f.bold, &g.score.to_string(), score_x, r.y + r.h / 2.0, big, TEXT);
-    // Room for three digits, and for the widest label, so the bar does not jump.
-    let x0 = score_x + text_width(&f.bold, "000", big) + 20.0 * u;
-    let x1 = r.right() - text_width(&f.bold, "0:00", big) - 20.0 * u;
-    text_right(&f.bold, &label, r.right(), r.y + r.h / 2.0, big, TEXT);
-    let (bw, bh) = ((x1 - x0).max(0.0), 6.0 * u);
-    let by = r.y + (r.h - bh) / 2.0;
-    draw_rectangle(x0, by, bw, bh, SURFACE);
-    let left = (remaining / g.settings.duration_ms as f64).clamp(0.0, 1.0) as f32;
-    draw_rectangle(x0, by, bw * left, bh, if time_bar_alarm(remaining) { WRONG } else { ACCENT });
+/// The line on the paper above the staff: caption and value on the left and on the right, black; the right value
+/// turns red when `alarm`. The right value has room for `widest`, so its caption does not jump.
+fn header(f: &Fonts, r: Rect, left: (&str, &str), right: (&str, &str), widest: &str, alarm: bool, u: f32) {
+    draw_rectangle(r.x, r.y, r.w, r.h, PAPER);
+    let (small, big, y, pad, gap) = (16.0 * u, 26.0 * u, r.y + r.h / 2.0, 12.0 * u, 10.0 * u);
+    text(&f.regular, left.0, r.x + pad, y, small, INK);
+    text(&f.bold, left.1, r.x + pad + text_width(&f.regular, left.0, small) + gap, y, big, INK);
+    text_right(&f.bold, right.1, r.right() - pad, y, big, if alarm { WRONG } else { INK });
+    text_right(&f.regular, right.0, r.right() - pad - text_width(&f.bold, widest, big) - gap, y, small, INK);
 }
 
 /// Score panel over the dimmed game: `big` result, record line, `detail` line. Clicks outside it are ignored: a
@@ -506,7 +508,16 @@ fn listens(screen: &Screen) -> bool {
     }
 }
 
-fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, voiced: Option<usize>, played: Option<u8>) -> Option<Screen> {
+/// Answers that come from beside the mouse and the keys this frame: the voice, the MIDI keyboard's note, and
+/// whether a keyboard is connected (the note buttons then give way to the staff).
+#[derive(Clone, Copy)]
+struct Remote {
+    voiced: Option<usize>,
+    played: Option<u8>,
+    piano: bool,
+}
+
+fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, remote: Remote) -> Option<Screen> {
     if is_key_pressed(KeyCode::Escape) && !g.stopped {
         if !g.answers.is_empty() {
             record(db, g, preset, false);
@@ -519,22 +530,28 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
         a.play(i);
     }
     let (w, h) = (screen_width(), screen_height());
-    let l = game_layout(w, h, g.settings.clef == 2);
+    let l = game_layout(w, h, g.settings.clef == 2, !remote.piano);
+    // A new window size keeps a running game going; so does the row of buttons showing or hiding.
+    if !g.stopped {
+        g.resize(view_w(&l));
+    }
     let (notes, pos) = g.visible(view_w(&l));
     if g.tick(pos, now_ms()) {
         record(db, g, preset, true);
     }
     let u = unit(w, h);
-    top_bar(&a.fonts, tr, g, l.top, u);
+    let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
+    let (score, time) = (g.score.to_string(), remaining_label(remaining));
+    header(&a.fonts, l.top, (tr.score, &score), (tr.time, &time), "0:00", time_bar_alarm(remaining), u);
     draw_zone(&a.fonts, g, &notes, l.band, l.ratio);
     let m = if mouse_enabled(g.stopped, g.elapsed_ms()) { Mouse::now() } else { Mouse::NONE };
     // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if g.stopped { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
-    let voiced = voiced.filter(|_| !g.stopped);
-    let keyboard = played.filter(|_| !g.stopped).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
-    for (k, (r, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
+    let voiced = remote.voiced.filter(|_| !g.stopped);
+    let keyboard = remote.played.filter(|_| !g.stopped).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
+    for (k, (k_rect, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
         let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
-        if note_button(&a.fonts, m, r, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(&a.fonts, m, k_rect, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -549,7 +566,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
 }
 
 /// Same frame order as `game_screen`: the answer remembered from the last frame, drawing, then the note buttons.
-fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, voiced: Option<usize>, played: Option<u8>) -> Option<Screen> {
+fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, remote: Remote) -> Option<Screen> {
     let now = now_ms();
     let quit = |g: &PageGame| {
         if !g.answers.is_empty() {
@@ -569,32 +586,23 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         }
     }
     let (w, h) = (screen_width(), screen_height());
-    let (u, l, f) = (unit(w, h), page_layout(w, h, g.settings.clef), &a.fonts);
+    let (u, l, f) = (unit(w, h), page_layout(w, h, g.settings.clef, !remote.piano), &a.fonts);
     let done = g.finished();
     let m = if mouse_enabled(done, g.elapsed_ms(now)) { Mouse::now() } else { Mouse::NONE };
-    let p = l.left;
-    let quit_clicked = button_hint(f, m, Rect::new(p.x, p.y, p.w, 60.0 * u), tr.quit, tr.esc, 20.0 * u, false);
-    let stats = [(tr.notes_label, format!("{}/{}", g.cursor, g.total())), (tr.time, chrono_label(g.elapsed_ms(now)))];
-    for (i, (caption, value)) in stats.iter().enumerate() {
-        let y = p.y + (100.0 + 84.0 * i as f32) * u;
-        text(&f.regular, &caption.to_uppercase(), p.x, y, 14.0 * u, TEXT_DIM);
-        text(&f.bold, value, p.x, y + 30.0 * u, 28.0 * u, TEXT);
-    }
+    let (notes, time) = (format!("{}/{}", g.cursor, g.total()), chrono_label(g.elapsed_ms(now)));
+    header(f, l.top, (tr.notes_label, &notes), (tr.time, &time), "00:00", false, u);
     draw_page(f, g, l.page, l.ratio);
     // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if done { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
-    let voiced = voiced.filter(|_| !done);
-    let keyboard = played.filter(|_| !done).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
+    let voiced = remote.voiced.filter(|_| !done);
+    let keyboard = remote.played.filter(|_| !done).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     let bh = l.keys.h / 7.0;
     for (k, name) in SOLFEGE.iter().enumerate() {
         let r = Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0));
         let lit = !done && is_key_down(NOTE_KEYS[k]);
-        if note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
-    }
-    if quit_clicked && !done {
-        return quit(g);
     }
     if done {
         let elapsed = g.elapsed_ms(now);
@@ -641,7 +649,6 @@ async fn main() {
     let selected = start::initial_selection(db.setting("preset"), &db.presets(), &settings);
     let mut start = Start::new(settings, tempo_index(db.setting("metronome").unwrap_or(0)), selected);
     let mut screen = Screen::Start;
-    let mut last_size = vec2(screen_width(), screen_height());
     let mut voice: Option<Voice> = None;
     let mut midi: Option<Midi> = None;
     loop {
@@ -660,6 +667,7 @@ async fn main() {
             m.set_listening(listens(&screen));
         }
         let played = midi.as_mut().and_then(Midi::update);
+        let remote = Remote { voiced, played, piano: midi.as_ref().is_some_and(Midi::keyboard) };
         a.volume = volume(&db, "note_volume");
         let tick = metronome_to_play(listens(&screen), db.flag("mute"), db.setting("metronome"));
         if tick != a.ticking {
@@ -675,21 +683,12 @@ async fn main() {
             PRESS.set(mouse_position().into());
         }
         let size = vec2(screen_width(), screen_height());
-        // A new window size keeps a running game going; a finished one keeps its score dialog.
-        if size != last_size {
-            if let Screen::Game(g, _) = &mut screen
-                && !g.stopped
-            {
-                g.resize(view_w(&game_layout(size.x, size.y, g.settings.clef == 2)));
-            }
-            last_size = size;
-        }
         draw_rectangle(0.0, 0.0, size.x, size.y, BG);
         let next = match &mut screen {
             Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::Stats(st) => stats_screen(&a, tr, st),
-            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, voiced, played),
-            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, voiced, played),
+            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, remote),
+            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, remote),
         };
         if let Some(next) = next {
             screen = next;
@@ -710,8 +709,9 @@ mod tests {
     #[test]
     fn game_layout_sane() {
         for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
-            for both in [false, true] {
-                let l = game_layout(w, h, both);
+            for (both, buttons) in [(false, false), (false, true), (true, false), (true, true)] {
+                let l = game_layout(w, h, both, buttons);
+                assert!(buttons || l.keys.h == 0.0);
                 for r in [l.top, l.band, l.keys].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5); }
                 assert!(view_w(&l).is_finite() && view_w(&l) >= START_X + 2.0 * SPACING - 1e-3);
             }
@@ -721,12 +721,13 @@ mod tests {
     #[test]
     fn page_layout_sane() {
         for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
-            for clef in 0..3 {
-                let l = page_layout(w, h, clef);
+            for (clef, buttons) in (0..3).flat_map(|c| [(c, false), (c, true)]) {
+                let l = page_layout(w, h, clef, buttons);
                 assert!(l.ratio.is_finite() && l.ratio >= 0.0, "{w}x{h} {clef}");
                 assert!((l.page.w - page::PAGE_W * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef) * l.ratio).abs() < 0.01);
-                for r in [l.left, l.page, l.keys].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
-                assert!(w < 1.0 || (l.left.right() <= l.page.x + 0.5 && l.page.right() <= l.keys.x + 0.5));
+                for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
+                // The header sits on the page's paper, and the sheet stays clear of the buttons.
+                assert!(w < 1.0 || (l.top.bottom() <= l.page.y + 0.5 && l.page.right() <= l.keys.x + 0.5 && l.top.y >= l.free.y - 0.5));
             }
         }
     }
@@ -737,7 +738,7 @@ mod tests {
             for (w, h) in [(1280.0, 720.0), (800.0, 600.0), (2000.0, 300.0)] {
                 let (tw, th) = page_window_size(clef, w, h).unwrap();
                 assert!(tw >= w && th >= h);
-                assert!(page_layout(tw, th, clef).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
+                assert!(page_layout(tw, th, clef, true).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
             }
             assert_eq!(page_window_size(clef, 3840.0, 2160.0), None);
         }
