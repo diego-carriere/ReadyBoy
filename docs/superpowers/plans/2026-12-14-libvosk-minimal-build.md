@@ -47,7 +47,7 @@
 
 ```sh
 mkdir -p vendor/libvosk-full && cp vendor/libvosk/libvosk.a vendor/libvosk-full/
-cargo test --release vosk_engine::tests::corpus_meets_the_criteria -- --ignored --nocapture --test-threads=1 2>&1 | tee /tmp/claude-1000/s/461147687484/scratchpad/corpus-full.txt
+cargo test --release vosk_engine::tests::corpus_meets_the_criteria -- --ignored --nocapture --test-threads=1 2>&1 | tee corpus-full.txt
 ```
 Expected: PASS. Keep the printed scores.
 
@@ -117,7 +117,7 @@ git commit -m "Compile only the libvosk.a members the link pulls"
 - Modify: `CLAUDE.md` (the `tools/build_libvosk.sh` line in Commands: say it compiles only the members the link pulls; nothing else)
 
 **Interfaces:**
-- Consumes: `vendor/libvosk/libvosk.a` (new), `vendor/libvosk-full/libvosk.a` (old), and the baseline at `/tmp/claude-1000/s/461147687484/scratchpad/corpus-full.txt`.
+- Consumes: `vendor/libvosk/libvosk.a` (new), `vendor/libvosk-full/libvosk.a` (old), and the baseline scores of Task 1, step 1.
 
 - [ ] **Step 1: Corpus with the new library**
 
@@ -134,3 +134,10 @@ Expected: PASS, same criteria.
 - [ ] **Step 4: Do not commit the doc edits**
 
 `README.md` and `CLAUDE.md` already hold the user's own uncommitted changes, and committing would take those too. Leave the docs in the working tree and tell the user. Then `rm -r vendor/libvosk-full` once the user is satisfied.
+
+## Outcome (2026-12-14)
+
+- Full rebuild from scratch: 13 min 20 s on 8 threads; a re-run recompiles nothing (22 s). `libvosk.a`: 94 MB to 39 MB. OpenBLAS objects: 8,229 to 2,655; 107 Kaldi objects (no `chain`, no `nnet2`); 72 CLAPACK files; no cmake.
+- Corpus scores identical with the old and the new library (dev 130/140, test 125/139, no false positives, same median delays). The test corpus is at 89.9 %, just under the 90 % criterion, with the old library too, so that assertion fails independently of this change.
+- `OPENBLAS_CORETYPE=NEHALEM` (the fallback for a CPU without AVX2) doubles the decoding time: feed p99 about 44 to 51 ms against the 40 ms limit of the corpus test, with the old library as well (47.7 ms). Not caused by the pruning.
+- The link failure seen with the distribution's rustc 1.93 (`undefined reference` to libstdc++ symbols) was a link-order problem: `build.rs` now declares `static=vosk` before `stdc++`.

@@ -18,7 +18,7 @@ notes scroll along the staff and you click their names as fast as possible for a
 
 Prerequisites: Rust (https://rustup.rs), a C/C++ toolchain (`cc`, `g++`, `make`), `git`, `autoconf`, `automake`, `libtool`, and the ALSA development headers that `cpal` needs (for example `libasound2-dev` and `pkg-config`).
 
-The speech engine (Vosk) is linked statically from a `libvosk.a` built once from pinned sources (vosk-api v0.3.45, Kaldi, OpenFst, OpenBLAS, CLAPACK). This takes a long time and up to ~1.5 GB of RAM per job; set `JOBS` to override the job count, and `VOSK_LIB_DIR` to link a `libvosk.a` from another directory:
+The speech engine (Vosk) is linked statically from a `libvosk.a` built once from pinned sources (vosk-api v0.3.45, Kaldi, OpenFst, OpenBLAS, CLAPACK). Only the library members the game links are compiled: about 13 minutes on 8 threads, up to ~1.5 GB of RAM per job; set `JOBS` to override the job count, and `VOSK_LIB_DIR` to link a `libvosk.a` from another directory:
 
 ```sh
 tools/build_libvosk.sh   # builds vendor/libvosk/libvosk.a, work tree in vendor/libvosk-build/
