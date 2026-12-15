@@ -72,8 +72,16 @@ fn staff_lines(s: &Staff, staves: usize, x1: f32, x2: f32) {
     }
 }
 
-fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32, color: Color) {
-    let (hy, down) = (base + head_y(k), stem_down(k));
+/// A note to draw: the note, its step on the staff, the bottom of its staff and its colour.
+type Item<'a> = (&'a VisNote, f32, f32, Color);
+
+const STEM_LEN: f32 = 25.0;
+const BEAM_T: f32 = 3.5;
+
+/// Head, ledger lines, stem and wrong-answer name of one note; `down` is the stem's direction. A half note has a
+/// hollow head, filled with the colour behind it so the staff lines do not show through.
+fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32, color: Color, down: bool) {
+    let hy = base + head_y(k);
     if n.flash > 0.0 {
         let c = RIGHT_HALO;
         draw_circle(s.x(n.x + 5.5), s.y(hy), 13.0 * s.ratio, Color::new(c.r, c.g, c.b, c.a * n.flash));
@@ -81,17 +89,54 @@ fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32, color: Color)
     for p in ledgers(k) {
         s.line((n.x - 3.0, base + p), (n.x + 14.0, base + p), 0.9, INK);
     }
-    draw_ellipse(s.x(n.x + 5.5), s.y(hy), 5.5 * s.ratio, 4.0 * s.ratio, -20.0, color);
-    if down {
-        s.line((n.x + 0.5, hy), (n.x + 0.5, hy - 25.0), 1.0, color);
+    let (cx, cy, rx, ry) = (s.x(n.x + 5.5), s.y(hy), 5.5 * s.ratio, 4.0 * s.ratio);
+    if n.dur == Dur::Half {
+        draw_ellipse(cx, cy, rx, ry, -20.0, if n.current { CURRENT } else { PAPER });
+        draw_ellipse_lines(cx, cy, rx, ry, -20.0, (1.6 * s.ratio).max(1.5), color);
     } else {
-        s.line((n.x + 10.5, hy), (n.x + 10.5, hy + 25.0), 1.0, color);
+        draw_ellipse(cx, cy, rx, ry, -20.0, color);
     }
+    let (sx, tip) = stem(n.x, hy, down);
+    s.line((sx, hy), (sx, tip), 1.0, color);
     if n.bad {
         let name = SOLFEGE[note_name(n.n)];
         let fs = 8.0 * s.ratio;
         let cx = s.x(n.x + 5.5) - text_width(&f.bold, name, fs) / 2.0;
         text(&f.bold, name, cx, s.y(hy + if down { 13.0 } else { -13.0 }), fs, WRONG);
+    }
+}
+
+/// x of the stem of a note at `x` whose head is at height `hy`, and the height of its tip.
+fn stem(x: f32, hy: f32, down: bool) -> (f32, f32) {
+    if down { (x + 0.5, hy - STEM_LEN) } else { (x + 10.5, hy + STEM_LEN) }
+}
+
+/// Draws the notes left to right. Two eighth notes on one staff share a stem direction and a beam; one alone has a
+/// flag.
+fn draw_notes(s: &Staff, f: &Fonts, items: &[Item]) {
+    let mut i = 0;
+    while i < items.len() {
+        let (n, k, base, color) = items[i];
+        let pair = items.get(i + 1).filter(|&&(m, _, b, _)| n.dur == (Dur::Eighth { first: true }) && m.dur == (Dur::Eighth { first: false }) && b == base);
+        let down = pair.map_or(stem_down(k), |&(_, k2, _, _)| stem_down((k + k2) / 2.0));
+        draw_note(s, f, n, k, base, color, down);
+        match pair {
+            Some(&(n2, k2, _, color2)) => {
+                draw_note(s, f, n2, k2, base, color2, down);
+                let ((x1, t1), (x2, t2)) = (stem(n.x, base + head_y(k), down), stem(n2.x, base + head_y(k2), down));
+                let mid = ((x1 + x2) / 2.0, (t1 + t2) / 2.0);
+                s.line((x1, t1), mid, BEAM_T, color);
+                s.line(mid, (x2, t2), BEAM_T, color2);
+                i += 2;
+            }
+            None => {
+                if matches!(n.dur, Dur::Eighth { .. }) {
+                    let (x, tip) = stem(n.x, base + head_y(k), down);
+                    s.line((x, tip), (x + 7.0, tip + if down { 10.0 } else { -10.0 }), 2.0, color);
+                }
+                i += 1;
+            }
+        }
     }
 }
 
@@ -107,14 +152,17 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
         let b = 100.0 * st as f32;
         s.line((START_X, b + LINES[0]), (START_X, b + LINES[4]), 1.2, BAR);
     }
-    for n in notes {
-        let (k, staff) = placement(g.settings.clef, n.n);
-        let base = 100.0 * staff as f32;
-        if n.current {
-            draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, CURRENT);
-        }
-        draw_note(&s, f, n, k, base, if n.bad { WRONG } else { INK });
+    let items: Vec<Item> = notes
+        .iter()
+        .map(|n| {
+            let (k, staff) = placement(g.settings.clef, n.n);
+            (n, k, 100.0 * staff as f32, if n.bad { WRONG } else { INK })
+        })
+        .collect();
+    for &(n, _, base, _) in items.iter().filter(|it| it.0.current) {
+        draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, CURRENT);
     }
+    draw_notes(&s, f, &items);
     // Notes scroll in from beyond the right edge and pass under the clef.
     draw_rectangle(band.right(), band.y, screen_width() - band.right(), band.h, BG);
     draw_rectangle(band.x, band.y, CLEF_W * ratio, band.h, PAPER);
@@ -147,16 +195,20 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
             s.line((x, bottom), (x, top), 1.0, INK);
         }
     }
-    for i in 0..g.total() {
-        let Some((n, bad)) = g.note(i) else { continue };
-        let ((x, base), (k, staff)) = (note_pos(clef, m, bars, g.start(i)), placement(clef, n));
-        let current = i == g.cursor;
-        if current {
-            draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
-        }
-        let color = if i >= g.cursor { INK } else if bad { WRONG } else { RIGHT };
-        draw_note(&s, f, &VisNote { x, n, dur: g.notes.dur(i as i32).unwrap_or(Dur::Quarter), bad, current, flash: 0.0 }, k, base + 100.0 * staff as f32, color);
+    if g.cursor < g.total() {
+        let (x, base) = note_pos(clef, m, bars, g.start(g.cursor));
+        draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
     }
+    let owned: Vec<(VisNote, f32, f32, Color)> = (0..g.total())
+        .filter_map(|i| {
+            let ((n, bad), dur) = (g.note(i)?, g.notes.dur(i as i32)?);
+            let ((x, base), (k, staff)) = (note_pos(clef, m, bars, g.start(i)), placement(clef, n));
+            let color = if i >= g.cursor { INK } else if bad { WRONG } else { RIGHT };
+            Some((VisNote { x, n, dur, bad, current: i == g.cursor, flash: 0.0 }, k, base + 100.0 * staff as f32, color))
+        })
+        .collect();
+    let items: Vec<Item> = owned.iter().map(|(n, k, base, color)| (n, *k, *base, *color)).collect();
+    draw_notes(&s, f, &items);
 }
 
 /// The clef glyphs of one line whose bottom staff starts at `base`.
