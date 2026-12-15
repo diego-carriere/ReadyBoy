@@ -1,4 +1,5 @@
 mod game;
+mod melody;
 mod page;
 mod i18n;
 mod charts;
@@ -38,6 +39,9 @@ use voice::Voice;
 const ENGINE: voice::MakeEngine = vosk_engine::load;
 #[cfg(target_os = "android")]
 const ENGINE: voice::MakeEngine = || Err("voice answers are not available on Android".into());
+
+/// The collection of tunes a melody game plays (`melody::parse` reads it).
+const MELODIES: &str = include_str!("../assets/melodies.txt");
 
 macro_rules! sounds {
     ($($n:literal)*) => { [$(include_bytes!(concat!("../assets/n", $n, ".ogg")) as &[u8],)* include_bytes!("../assets/coin.wav")] };

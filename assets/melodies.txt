@@ -1,0 +1,8 @@
+# Frère Jacques
+C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4h | E4 F4 G4h | G4e A4e G4e F4e E4 C4 | G4e A4e G4e F4e E4 C4 | C4 G3 C4h | C4 G3 C4h
+
+# Au clair de la lune
+C4 C4 C4 D4 | E4h D4h | C4 E4 D4 D4 | C4h C4h | C4 C4 C4 D4 | E4h D4h | C4 E4 D4 D4 | C4h C4h
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4 D4 D4h | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h
