@@ -467,7 +467,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // the screen stays where it is; the camera shows the part of the screen the scroll has reached.
     let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
     let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
-    let owned = open != Open::Dialog && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
+    let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
     set_view(st.scroll.offset, owned);
     if max_scroll > 0.0 {
         let mut cam = Camera2D::from_display_rect(Rect::new(0.0, st.scroll.offset, w, h));
@@ -665,7 +665,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             }
         } else if m.pressed {
             let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
-            let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0));
+            // Anywhere in the band grabs the nearer end: a finger cannot be expected to land on a small head.
+            let grab = heads.into_iter().filter(|(_, p)| band.contains(m.pos) || p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0));
             if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
                 st.drag = Some((end, st.settings));
             }
