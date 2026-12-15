@@ -551,10 +551,11 @@ mod tests {
         assert_eq!(first.len(), 1);
         let title = first[0].to_string();
         // Some version of that title, moved by whole octaves, is the start of the stream.
-        let len = crate::melody::collection().iter().filter(|v| v.title == title).find_map(|v| {
+        // (A phrase is the start of the whole tune: the longest match is the tune that was played.)
+        let len = crate::melody::collection().iter().filter(|v| v.title == title && v.notes.len() <= got.len()).filter_map(|v| {
             let k = i32::from(got[0].0) - i32::from(v.notes[0].0);
             v.notes.iter().zip(&got).all(|(a, b)| i32::from(b.0) - i32::from(a.0) == k && a.1 == b.1).then_some(v.notes.len())
-        });
+        }).max();
         let len = len.expect("the stream starts with a tune") as i32;
         assert_eq!((q.titles(len - 1).len(), q.titles(len).len()), (1, 2));
         assert_ne!(q.titles(len)[0], q.titles(len)[1]);
