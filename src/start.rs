@@ -122,7 +122,15 @@ pub fn speed_index(max_speed: i32) -> usize {
 }
 
 /// Metronome tempos in BPM; the slider's step 0 is "off", step `k` is `TEMPOS[k - 1]`.
-pub const TEMPOS: [i64; 17] = [40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
+pub const TEMPOS: [i64; 33] = {
+    let mut t = [0; 33];
+    let mut i = 0;
+    while i < 33 {
+        t[i] = 40 + 5 * i as i64;
+        i += 1;
+    }
+    t
+};
 
 /// Slider step of a stored tempo: 0 (off) for 0 or less, else the nearest tempo.
 pub fn tempo_index(bpm: i64) -> usize {
@@ -1003,13 +1011,13 @@ mod tests {
     fn tempo_index_snaps() {
         assert_eq!(tempo_index(0), 0);
         assert_eq!(tempo_index(-3), 0);
-        assert_eq!(tempo_index(120), 9);
-        assert_eq!(tempo_index(124), 9);
-        assert_eq!(tempo_index(126), 10);
-        assert_eq!(tempo_index(9999), 17);
-        assert!((1..=17).all(|k| tempo_index(TEMPOS[k - 1]) == k));
+        assert_eq!(tempo_index(120), 17);
+        assert_eq!(tempo_index(122), 17);
+        assert_eq!(tempo_index(123), 18);
+        assert_eq!(tempo_index(9999), 33);
+        assert!((1..=33).all(|k| tempo_index(TEMPOS[k - 1]) == k));
         assert_eq!(tempo_label(&i18n::EN, 0), "off");
-        assert_eq!(tempo_label(&i18n::EN, 9), "120 BPM");
+        assert_eq!(tempo_label(&i18n::EN, 17), "120 BPM");
     }
 
     #[test]

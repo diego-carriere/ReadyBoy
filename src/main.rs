@@ -1174,7 +1174,7 @@ mod tests {
 
     #[test]
     fn metronome_ticks_only_in_a_running_unmuted_game() {
-        assert_eq!(metronome_to_play(true, false, Some(120)), Some(8));
+        assert_eq!(metronome_to_play(true, false, Some(120)), Some(16));
         assert_eq!(metronome_to_play(true, false, Some(0)), None);
         assert_eq!(metronome_to_play(true, false, None), None);
         assert_eq!(metronome_to_play(true, true, Some(120)), None);
