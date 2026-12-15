@@ -189,6 +189,10 @@ impl Voice {
 }
 
 fn open_microphone(tx: Sender<ToWorker>) -> Result<cpal::Stream, String> {
+    // cpal on Android needs ndk-context and RECORD_AUDIO, which come with the voice phase.
+    if cfg!(target_os = "android") {
+        return Err("voice answers are not available on Android".into());
+    }
     let dev = cpal::default_host().default_input_device().ok_or("no microphone")?;
     let cfg = dev.default_input_config().map_err(|e| format!("microphone: {e}"))?;
     let rate = cfg.sample_rate();
@@ -277,6 +281,7 @@ pub(crate) fn rms(pcm: &[i16]) -> f64 {
 
 /// From recent chunk levels: 3 × their 10th percentile (the background between words, even in a
 /// class's babble), never below 50 (about -56 dBFS).
+#[cfg_attr(target_os = "android", allow(dead_code))] // only the desktop speech engine calls it
 pub(crate) fn speech_threshold(levels: &mut [f64]) -> f64 {
     levels.sort_by(f64::total_cmp);
     let floor = levels.get(levels.len() / 10).copied().unwrap_or(0.0);

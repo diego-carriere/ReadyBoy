@@ -40,6 +40,17 @@ Controls: mouse, keyboard or voice. The seven notes are played with **S D F G H 
 Voice answers are on by default (Settings dialog, "Voice answers"). The microphone is used only while a game is running: the game follows the level of the background noise (it needs half a second to start), then answers when it hears a note name, typically 200 ms of speech after you start saying it (plus the capture and decoding time). In a noisy room, such as a class, it misses more words. Without the model or a microphone the checkbox reads "Voice answers (unavailable)" and the mouse and keys work as usual. Keep the game's own sounds away from the microphone: use a headset, or PipeWire's echo-cancel module (`libpipewire-module-echo-cancel`).
 Settings, games and best scores are saved in an SQLite database: `$XDG_DATA_HOME/readyboy/readyboy.db`, or `~/.local/share/readyboy/readyboy.db`. A database left by the former name (`solfaread/solfaread.db`) is moved there on first start.
 
+## Android
+
+The same code builds an Android app (touch screen, portrait and landscape; voice answers are not available there). Prerequisites: the Android SDK (platform 35, build-tools 35.0.0) and NDK 29.0.14206865 under `~/Android/sdk` (`ANDROID_HOME` overrides), a JDK, `zip`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. Then:
+
+```sh
+tools/build_android.sh                                # target/android/readyboy.apk, signed with ~/.android/debug.keystore
+adb install -r --user 0 target/android/readyboy.apk
+```
+
+It is a debug-signed APK for sideloading, not a Play Store build. Back goes back, closes a dialog or leaves the app from the start screen; leaving the app (or turning the screen off) during a game abandons it, and it is saved only if you had answered. Settings and scores live in the app's private files. During a game the screen stays on and the system bars hide. A page game uses fewer measures per line on a narrow screen and scrolls to follow you. It has been run on an emulator and on one phone (a Galaxy A54, Android 16); audio latency and a real MIDI keyboard were not tested.
+
 ## Credits
 
 ReadyBoy started as a Linux port of **SolfaRead** v1.2, an Android note-reading trainer by **Christophe Thommeret**.

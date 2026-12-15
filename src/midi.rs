@@ -25,6 +25,12 @@ pub fn key_to_note(msg: &[u8]) -> Option<u8> {
     Some(7 * (key / 12) + step - 19)
 }
 
+/// Ports that are not a keyboard: ALSA's "Midi Through" loopback, and Android's own "USB Peripheral Port" (the
+/// phone as a USB device, listed whenever a computer or charger is plugged in).
+fn is_keyboard_port(name: &str) -> bool {
+    !name.starts_with("Midi Through") && !name.contains("USB Peripheral Port")
+}
+
 /// The note button to press for the note `n` played on the keyboard, while `current` waits for its answer.
 /// With `exact`, the right name in another octave becomes the next button, a wrong answer; any other
 /// press keeps its own name, which is right or wrong by itself. `press` only takes a button.
@@ -41,7 +47,7 @@ pub struct Midi {
     tx: Sender<u8>,
     rx: Receiver<u8>,
     listening: bool,
-    /// A keyboard was connected when listening last started (any port but ALSA's "Midi Through" loopback).
+    /// A keyboard was connected when listening last started (any port but the loopbacks of `is_keyboard_port`).
     keyboard: bool,
     /// No sequencer client could be created: final, logged once.
     unavailable: bool,
@@ -102,7 +108,7 @@ impl Midi {
                 Ok(c) => {
                     self.connections.push(c);
                     // shortcut: any other virtual port (a software synth) also counts as a piano; filter by name if it matters.
-                    self.keyboard |= !name.starts_with("Midi Through");
+                    self.keyboard |= is_keyboard_port(name);
                 }
                 Err(e) => warn(format!("MIDI port skipped: {e}")),
             }
@@ -183,6 +189,13 @@ mod tests {
     }
 
     /// The real path through ALSA's sequencer: a virtual output port plays into `Midi`. Needs /dev/snd/seq.
+    #[test]
+    fn only_real_keyboards_hide_the_buttons() {
+        assert!(!is_keyboard_port("Midi Through:Midi Through Port-0 14:0"));
+        assert!(!is_keyboard_port("Android USB Peripheral Port"));
+        assert!(is_keyboard_port("Digital Piano"));
+    }
+
     #[test]
     #[ignore]
     fn virtual_port_reaches_update() {

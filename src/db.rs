@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -129,7 +128,7 @@ pub struct HistoryRow {
 }
 
 pub(crate) fn warn(msg: impl std::fmt::Display) {
-    let _ = writeln!(std::io::stderr(), "readyboy: {msg}");
+    crate::platform::log(&msg.to_string());
 }
 
 /// Warns on an error, so a failed query reads as "no data".
@@ -138,6 +137,7 @@ fn logged<T>(r: rusqlite::Result<T>) -> Option<T> {
 }
 
 /// `$XDG_DATA_HOME/readyboy/readyboy.db` when that is absolute, else under `$HOME/.local/share`.
+#[cfg_attr(target_os = "android", allow(dead_code))] // the Android path comes from `platform`
 pub fn data_path(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = match xdg_data_home.map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(p) => p,
@@ -235,7 +235,7 @@ impl Db {
     }
 
     pub fn open() -> Db {
-        match data_path(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME")) {
+        match crate::platform::db_path() {
             Some(path) => {
                 migrate_from_solfaread(&path);
                 Db::open_at(&path)

@@ -50,11 +50,17 @@ pub struct Start {
     open: bool,
     /// The last click on a preset: (its id, when), to spot a double click.
     last_click: Option<(i64, f64)>,
+    /// How far the screen is scrolled (a touch screen only: a window always fits it on desktop).
+    scroll: Scroll,
+    /// A finger resting on a preset renames it on a touch screen, where there is no double click.
+    long: LongPress,
+    /// The soft keyboard was asked to show (it follows the name field).
+    keyboard: bool,
 }
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -187,6 +193,13 @@ pub fn check_name(text: &str, presets: &[Preset], target: Option<i64>) -> Result
     }
 }
 
+/// A preset block's height in units: 46; on a touch screen two 48 dp strips tall (the "×" and "set" strips).
+const BLOCK_H: f32 = 46.0;
+
+fn block_h(u: f32) -> f32 {
+    BLOCK_H.max(2.0 * crate::ui::touch_min() / u.max(1e-3))
+}
+
 /// Lines the presets row needs: the presets, then the "+" block while there is room for another.
 pub fn preset_lines(presets: usize, per_line: usize) -> usize {
     let slots = if presets < MAX_PRESETS { presets + 1 } else { presets };
@@ -222,10 +235,10 @@ pub struct Flow {
 }
 
 /// `free_h` is the window's height in units: what the section does not need goes to the notes band.
-pub fn flow(cw: f32, presets: usize, free_h: f32) -> Flow {
+pub fn flow(cw: f32, presets: usize, free_h: f32, block_h: f32) -> Flow {
     let cw = cw.max(0.0);
     let per_line = (((cw + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
-    let hdr_y = 100.0 + 54.0 * preset_lines(presets, per_line) as f32;
+    let hdr_y = 100.0 + (block_h + 8.0) * preset_lines(presets, per_line) as f32;
     let stacked = cw < 652.0;
     let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
@@ -254,15 +267,20 @@ impl Flow {
 /// The interface scale of the start screen: the height's (`unit`), brought down just enough that the arrangement
 /// for the width that is left fits the height.
 pub fn start_unit(w: f32, h: f32, presets: usize) -> f32 {
+    start_unit_at(w, h, presets, crate::ui::unit_floor())
+}
+
+/// `floor` is the smallest unit a touch screen allows: below it the screen scrolls instead of shrinking.
+fn start_unit_at(w: f32, h: f32, presets: usize, floor: f32) -> f32 {
     let mut u = (h / 720.0).min(w / START_MIN_W);
     // A smaller scale leaves more units of width: as many columns and no taller a screen, so this ends.
     for _ in 0..400 {
-        if u <= 0.0 || flow(content_w(w, u), presets, 0.0).min_h * u <= h + 0.5 {
+        if u <= 0.0 || flow(content_w(w, u), presets, 0.0, block_h(u)).min_h * u <= h + 0.5 {
             break;
         }
         u *= 0.98;
     }
-    u
+    u.max(floor)
 }
 
 /// The selected preset when the settings are still its game; their games then count for it.
@@ -351,11 +369,29 @@ enum BlockClick {
 /// Width of the strip on the right of a preset block holding "×" (top) and "set" (bottom).
 const STRIP: f32 = 30.0;
 
+fn strip_w(u: f32) -> f32 {
+    (STRIP * u).max(crate::ui::touch_min())
+}
+
+/// The scroll offset that brings the span `top..bottom` (screen coordinates, scrolled) into a window of height `h`,
+/// `margin` clear of its edges; `offset` itself when it already shows.
+fn scroll_to_show(offset: f32, top: f32, bottom: f32, h: f32, margin: f32) -> f32 {
+    if top < offset + margin {
+        (top - margin).max(0.0)
+    } else if bottom > offset + h - margin {
+        bottom + margin - h
+    } else {
+        offset
+    }
+}
+
 /// A preset: name, hint ("21 notes · Stream" or "modified"), "×" and "set".
 fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> Option<BlockClick> {
-    let strip = Rect::new(r.right() - STRIP * u, r.y, STRIP * u, r.h);
+    let sw = strip_w(u);
+    let strip = Rect::new(r.right() - sw, r.y, sw, r.h);
     let body = Rect::new(r.x, r.y, r.w - strip.w, r.h);
-    let (del, set) = (Rect::new(strip.x, r.y, strip.w, r.h * 0.46), Rect::new(strip.x, r.y + r.h * 0.46, strip.w, r.h * 0.54));
+    let split = if crate::platform::touch() { 0.5 } else { 0.46 };
+    let (del, set) = (Rect::new(strip.x, r.y, strip.w, r.h * split), Rect::new(strip.x, r.y + r.h * split, strip.w, r.h * (1.0 - split)));
     let on = look == Look::Active;
     draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
     if look == Look::Modified {
@@ -408,9 +444,9 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         (_, _, _, Some(_)) => Open::Drag,
         _ => Open::Nothing,
     };
-    let action = key_action(open, enter_pressed(), is_key_pressed(KeyCode::Escape));
+    let action = key_action(open, enter_pressed(), crate::platform::escape_pressed());
     match action {
-        Some(KeyAction::Quit) => macroquad::miniquad::window::order_quit(),
+        Some(KeyAction::Quit) => crate::platform::quit(),
         Some(KeyAction::CancelDrag) => {
             if let Some((_, before)) = st.drag.take() {
                 st.settings = before;
@@ -419,9 +455,20 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         Some(KeyAction::CancelName) => st.editing = None,
         _ => {}
     }
-    let m = if matches!(open, Open::Dialog | Open::Field) { Mouse::NONE } else { Mouse::now() };
-    let fl = flow(content_w(w, u), presets.len(), h / u);
+    let fl = flow(content_w(w, u), presets.len(), h / u, block_h(u));
     let cw = content_w(w, u) * u;
+    // A touch screen scrolls what does not fit (a desktop window always fits it: `start_unit`). Under a dialog
+    // the screen stays where it is; the camera shows the part of the screen the scroll has reached.
+    let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
+    let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
+    let owned = open != Open::Dialog && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
+    set_view(st.scroll.offset, owned);
+    if max_scroll > 0.0 {
+        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, st.scroll.offset, w, h));
+        cam.zoom.y = -cam.zoom.y; // it is made for y up; the screen is y down
+        set_camera(&cam);
+    }
+    let m = if matches!(open, Open::Dialog | Open::Field) { Mouse::NONE } else { Mouse::now() };
     let x0 = (w - cw) / 2.0;
     let row = |y: f32, rh: f32| Rect::new(x0, y * u, cw, rh * u);
     let mut next = None;
@@ -436,7 +483,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         if link(f, m, r, label, 18.0 * u) {
             if stats {
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
-                next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0 }, progress: Progress::new(db.stats_data(), db.presets(), st.selected) }));
+                next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0, drag: Default::default() }, progress: Progress::new(db.stats_data(), db.presets(), st.selected) }));
             } else {
                 let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true), db.flag_or("midi", true), db.flag_or("midi_octave", true)];
                 st.sound = Some((flags, VOLUMES.map(|k| (crate::volume(db, k) * 10.0).round() as usize)));
@@ -447,10 +494,11 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
 
     label(x0, 80.0, tr.presets);
     let per_line = fl.per_line;
-    let (gap, bw) = (10.0 * u, (cw - (per_line - 1) as f32 * 10.0 * u) / per_line as f32);
-    let slot = |i: usize| Rect::new(x0 + (i % per_line) as f32 * (bw + gap), (100.0 + 54.0 * (i / per_line) as f32) * u, bw, 46.0 * u);
+    let (gap, bw, bh) = (10.0 * u, (cw - (per_line - 1) as f32 * 10.0 * u) / per_line as f32, block_h(u));
+    let slot = |i: usize| Rect::new(x0 + (i % per_line) as f32 * (bw + gap), (100.0 + (bh + 8.0) * (i / per_line) as f32) * u, bw, bh * u);
     let current = active(st.selected, &presets, &st.settings);
     let now = crate::now_ms();
+    let held = crate::platform::touch() && st.long.held(m.down, m.pos, now, 8.0 * crate::platform::density());
     let mut field = None;
     for (i, p) in presets.iter().enumerate() {
         let r = slot(i);
@@ -458,12 +506,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             field = Some(r);
             continue;
         }
+        if held && r.contains(m.press) && m.press.x < r.right() - strip_w(u) {
+            st.edit(Some(p.id), p.name.clone());
+        }
         let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
         match preset_block(f, m, r, p, look, tr, u) {
             Some(BlockClick::Load) => {
                 st.settings = p.settings;
                 st.selected = Some(p.id);
-                if is_double_click(st.last_click, p.id, now) {
+                if !crate::platform::touch() && is_double_click(st.last_click, p.id, now) {
                     st.edit(Some(p.id), p.name.clone());
                     st.last_click = None;
                 } else {
@@ -494,6 +545,16 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             if m.clicked(r) {
                 st.edit(None, String::new());
             }
+        }
+    }
+    // The soft keyboard follows the name field, and the field stays in view above it.
+    if crate::platform::touch() {
+        if st.keyboard != field.is_some() {
+            macroquad::miniquad::window::show_keyboard(field.is_some());
+            st.keyboard = field.is_some();
+        }
+        if let Some(r) = field {
+            st.scroll.offset = scroll_to_show(st.scroll.offset, r.y, r.bottom(), h, 12.0 * u);
         }
     }
     if let (Some(r), Some(ed)) = (field, &mut st.editing) {
@@ -565,13 +626,13 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         let ratio = band.h * 0.9 / if st.settings.clef == 2 { 200.0 } else { 100.0 };
         if let Some((end, before)) = st.drag {
             if m.down {
-                st.settings = drag_to(before, end, note_at_px(band, before.clef, ratio, m.pos.y));
+                st.settings = drag_to(before, end, note_at_px(band, before.clef, ratio, m.pos.y - handle_lift()));
             } else {
                 st.drag = None;
             }
         } else if m.pressed {
             let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
-            let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= 12.0 * u);
+            let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0));
             if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
                 st.drag = Some((end, st.settings));
             }
@@ -600,8 +661,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let value = best_label(st.best(db, current));
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
     let vx = go.x - 24.0 * u - vw;
-    text(&f.bold, &value, vx, cy, 30.0 * u, TEXT);
-    text_right(&f.regular, tr.best_for_settings, vx - 14.0 * u, cy, 18.0 * u, TEXT_DIM);
+    let label_w = text_width(&f.regular, tr.best_for_settings, 18.0 * u);
+    if vx - 14.0 * u - label_w >= x0 {
+        text(&f.bold, &value, vx, cy, 30.0 * u, TEXT);
+        text_right(&f.regular, tr.best_for_settings, vx - 14.0 * u, cy, 18.0 * u, TEXT_DIM);
+    } else {
+        // Too narrow for both side by side: the label above the score, right-aligned with it.
+        text(&f.bold, &value, vx, cy + 12.0 * u, 30.0 * u, TEXT);
+        text_right(&f.regular, tr.best_for_settings, vx + vw, cy - 22.0 * u, 14.0 * u, TEXT_DIM);
+    }
     if button_hint(f, m, go, "GO!", tr.enter, 28.0 * u, true) || action == Some(KeyAction::Go) {
         db.save_settings(&st.settings);
         db.set_setting("metronome", st.metronome.checked_sub(1).map_or(0, |k| TEMPOS[k]));
@@ -611,6 +679,9 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         next = Some(start_game(db, st.settings, current));
     }
 
+    // Dialogs are drawn on the window, not on the scrolled screen.
+    set_default_camera();
+    set_view(0.0, false);
     // A dialog opened by this frame's click shows from the next frame: that click's release must not cancel it.
     if open == Open::Dialog && let Some(c) = st.confirm {
         let (id, games, ok) = match c {
@@ -635,6 +706,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
 
     if open == Open::Dialog && let Some((flags, volumes)) = &mut st.sound {
+        // The Settings window is about 560 units tall: on a phone held sideways it shrinks to fit.
+        let u = if crate::platform::touch() { u.min(h / 560.0) } else { u };
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
         let (area, result) = dialog(f, live, tr.settings, row * 5.0 + 140.0 * u, fs, u, true, "OK", None);
@@ -687,6 +760,15 @@ mod tests {
     }
 
     #[test]
+    fn the_name_field_is_scrolled_into_view() {
+        // Window 400 high, field 500..550, margin 10.
+        assert_eq!(scroll_to_show(0.0, 500.0, 550.0, 400.0, 10.0), 160.0, "below: bring its bottom up");
+        assert_eq!(scroll_to_show(300.0, 100.0, 150.0, 400.0, 10.0), 90.0, "above: bring its top down");
+        assert_eq!(scroll_to_show(200.0, 300.0, 350.0, 400.0, 10.0), 200.0, "visible: stay");
+        assert_eq!(scroll_to_show(50.0, 5.0, 40.0, 400.0, 10.0), 0.0, "never before the top");
+    }
+
+    #[test]
     fn edit_text_rules() {
         let mut t = String::from("ab");
         edit_text(&mut t, ['c', '\u{8}', '\n'], false);
@@ -729,31 +811,31 @@ mod tests {
     #[test]
     fn the_mock_up_width_gives_the_mock_up_layout() {
         for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 154.0, 212.0), (16, 208.0, 158.0)] {
-            let fl = flow(1232.0, n, 720.0);
+            let fl = flow(1232.0, n, 720.0, BLOCK_H);
             assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (8, 4, true, false), "{n} presets");
             assert_eq!((fl.hdr_y, fl.band_h, fl.slider_y), (hdr_y, band_h, hdr_y + 142.0 + band_h + 8.0), "{n} presets");
             assert_eq!(fl.go_row(true), (fl.slider_y + 90.0, fl.slider_y + 94.0));
             // With one line of presets the closed section's GO row is where the old layout put it.
             assert_eq!(fl.go_row(false).1, fl.hdr_y + 48.0);
         }
-        assert_eq!(flow(1232.0, 9, 720.0).go_row(true), (606.0, 610.0));
-        assert_eq!(flow(1232.0, 9, 720.0).min_h, 720.0);
+        assert_eq!(flow(1232.0, 9, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
+        assert_eq!(flow(1232.0, 9, 720.0, BLOCK_H).min_h, 720.0);
     }
 
     #[test]
     fn a_narrower_content_rearranges_before_anything_shrinks() {
         // Half screen at the height's scale (1.18): 760 units of content.
-        let fl = flow(760.0 - 0.0, 9, 1080.0 / 1.18);
+        let fl = flow(760.0 - 0.0, 9, 1080.0 / 1.18, BLOCK_H);
         assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (4, 2, false, false));
         // Narrower: the type goes above the clef, one slider per row.
-        let fl = flow(560.0, 9, 2000.0);
+        let fl = flow(560.0, 9, 2000.0, BLOCK_H);
         assert_eq!((fl.per_line, fl.cols, fl.stacked), (3, 1, true));
         assert_eq!(fl.go_row(true).1, fl.go_row(true).0 + 78.0);
         // The notes band takes what the rest leaves, within its bounds.
-        assert_eq!(flow(1232.0, 9, 10_000.0).band_h, BAND_MAX);
-        assert_eq!(flow(1232.0, 9, 0.0).band_h, BAND_MIN);
+        assert_eq!(flow(1232.0, 9, 10_000.0, BLOCK_H).band_h, BAND_MAX);
+        assert_eq!(flow(1232.0, 9, 0.0, BLOCK_H).band_h, BAND_MIN);
         // More width never needs more height.
-        let heights: Vec<f32> = (300..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0).min_h).collect();
+        let heights: Vec<f32> = (300..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0, BLOCK_H).min_h).collect();
         assert!(heights.windows(2).all(|p| p[1] <= p[0]));
     }
 
@@ -765,7 +847,7 @@ mod tests {
         // A half screen (tall and narrow) rearranges instead of scaling by 960/1280 = 0.75.
         let u = start_unit(960.0, 1080.0, 9);
         assert!(u > 1.1 && u < 1.5, "{u}");
-        let fl = flow(content_w(960.0, u), 9, 1080.0 / u);
+        let fl = flow(content_w(960.0, u), 9, 1080.0 / u, BLOCK_H);
         assert_eq!((fl.per_line, fl.cols, fl.wide), (5, 2, false));
     }
 
@@ -775,7 +857,7 @@ mod tests {
             for presets in [0, 1, 7, 8, 9, 15, 16] {
                 let u = start_unit(w, h, presets);
                 assert!(u.is_finite() && u > 0.0, "{w}x{h} {presets}: {u}");
-                let fl = flow(content_w(w, u), presets, h / u);
+                let fl = flow(content_w(w, u), presets, h / u, BLOCK_H);
                 assert!(fl.min_h * u <= h + 0.5, "{w}x{h} {presets}: {} * {u}", fl.min_h);
                 // The sliders and the buttons stay inside the width.
                 assert!(fl.colw > 0.0 && fl.per_line >= 1 && fl.band_h >= BAND_MIN);

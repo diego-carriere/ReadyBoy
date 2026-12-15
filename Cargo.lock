@@ -1004,6 +1004,7 @@ dependencies = [
  "cpal",
  "macroquad",
  "midir",
+ "ndk-context",
  "rusqlite",
  "vosk",
 ]
