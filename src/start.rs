@@ -56,13 +56,16 @@ pub struct Start {
     long: LongPress,
     /// The soft keyboard was asked to show (it follows the name field).
     keyboard: bool,
-    /// The compact preset list is open.
-    menu: bool,
+    /// The first preset the carousel shows, the preset it last scrolled to show, and a swipe under way: (x where
+    /// it began, `first` then, moved past the slop).
+    first: usize,
+    shown: Option<i64>,
+    swipe: Option<(f32, usize, bool)>,
 }
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, menu: false }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, first: 0, shown: None, swipe: None }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -154,11 +157,10 @@ pub fn duration_index(ms: i32) -> usize {
 
 /// Longest preset name, in characters.
 pub const NAME_MAX: usize = 12;
-/// Preset blocks per line, at most: a block is at least `BLOCK_MIN` units wide (the 1280x720 mock-up has 8).
+/// Preset blocks the carousel shows, at most: a block is at least `BLOCK_MIN` units wide, and the arrows `ARROW_W`.
 const PER_LINE_MAX: usize = 8;
 const BLOCK_MIN: f32 = 145.0;
-/// Below this many preset blocks per line (a phone held upright) the presets become one drop-down.
-const COMPACT_BELOW: usize = 3;
+const ARROW_W: f32 = 40.0;
 /// Narrowest slider column, in units, and the gap between columns.
 const SLIDER_MIN: f32 = 284.0;
 const COL_GAP: f32 = 32.0;
@@ -212,10 +214,13 @@ fn block_h(u: f32) -> f32 {
     BLOCK_H.max(2.0 * crate::ui::touch_min() / u.max(1e-3))
 }
 
-/// Lines the presets row needs: the presets, then the "+" block while there is room for another.
-pub fn preset_lines(presets: usize, per_line: usize) -> usize {
-    let slots = if presets < MAX_PRESETS { presets + 1 } else { presets };
-    slots.div_ceil(per_line.max(1)).max(1)
+/// The first preset the carousel shows: `first` kept so `k` blocks stay filled, and `selected` brought into view.
+pub fn carousel_first(first: usize, len: usize, k: usize, selected: Option<usize>) -> usize {
+    let mut f = first.min(len.saturating_sub(k));
+    if let Some(i) = selected {
+        f = if i < f { i } else if i >= f + k { i + 1 - k } else { f };
+    }
+    f.min(len.saturating_sub(k))
 }
 
 /// Content width in pixels' units: the window's, less the margins, up to `CONTENT_MAX`.
@@ -228,8 +233,6 @@ fn content_w(w: f32, u: f32) -> f32 {
 /// metronome; only when even that does not fit does everything shrink (`start_unit`).
 pub struct Flow {
     pub per_line: usize,
-    /// The presets are one drop-down with "+", "set" and "×" beside it, not blocks.
-    pub compact: bool,
     /// Top of the "Game settings" header.
     pub hdr_y: f32,
     /// The type is above the clef, not beside it.
@@ -249,12 +252,11 @@ pub struct Flow {
 }
 
 /// `free_h` is the window's height in units: what the section does not need goes to the notes band.
-pub fn flow(cw: f32, presets: usize, free_h: f32, block_h: f32) -> Flow {
+pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
     let cw = cw.max(0.0);
-    let per_line = (((cw + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
-    let compact = per_line < COMPACT_BELOW;
-    let lines = if compact { 1 } else { preset_lines(presets, per_line) };
-    let hdr_y = 100.0 + (block_h + 8.0) * lines as f32;
+    let per_line = (((cw - 2.0 * (ARROW_W + 10.0) + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
+    // The carousel line, then the actions.
+    let hdr_y = 100.0 + (block_h + 8.0) * 2.0;
     let stacked = cw < 652.0;
     let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
@@ -267,7 +269,7 @@ pub fn flow(cw: f32, presets: usize, free_h: f32, block_h: f32) -> Flow {
     let band_h = (free_h - (min_h - BAND_MIN)).clamp(BAND_MIN, BAND_MAX);
     let slider_y = band_y + band_h + 8.0;
     Flow {
-        per_line, compact, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
+        per_line, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
         notes_y, band_y, band_h, slider_y, wide, min_h, metro_open: slider_y + 90.0 * rows,
     }
 }
@@ -282,16 +284,16 @@ impl Flow {
 
 /// The interface scale of the start screen: the height's (`unit`), brought down just enough that the arrangement
 /// for the width that is left fits the height.
-pub fn start_unit(w: f32, h: f32, presets: usize) -> f32 {
-    start_unit_at(w, h, presets, crate::ui::unit_floor())
+pub fn start_unit(w: f32, h: f32) -> f32 {
+    start_unit_at(w, h, crate::ui::unit_floor())
 }
 
 /// `floor` is the smallest unit a touch screen allows: below it the screen scrolls instead of shrinking.
-fn start_unit_at(w: f32, h: f32, presets: usize, floor: f32) -> f32 {
+fn start_unit_at(w: f32, h: f32, floor: f32) -> f32 {
     let mut u = (h / 720.0).min(w / START_MIN_W);
     // A smaller scale leaves more units of width: as many columns and no taller a screen, so this ends.
     for _ in 0..400 {
-        if u <= 0.0 || flow(content_w(w, u), presets, 0.0, block_h(u)).min_h * u <= h + 0.5 {
+        if u <= 0.0 || flow(content_w(w, u), 0.0, block_h(u)).min_h * u <= h + 0.5 {
             break;
         }
         u *= 0.98;
@@ -376,19 +378,6 @@ enum Look {
     Plain,
 }
 
-enum BlockClick {
-    Load,
-    Set,
-    Delete,
-}
-
-/// Width of the strip on the right of a preset block holding "×" (top) and "set" (bottom).
-const STRIP: f32 = 30.0;
-
-fn strip_w(u: f32) -> f32 {
-    (STRIP * u).max(crate::ui::touch_min())
-}
-
 /// The scroll offset that brings the span `top..bottom` (screen coordinates, scrolled) into a window of height `h`,
 /// `margin` clear of its edges; `offset` itself when it already shows.
 fn scroll_to_show(offset: f32, top: f32, bottom: f32, h: f32, margin: f32) -> f32 {
@@ -416,39 +405,23 @@ fn preset_action(st: &mut Start, db: &Db, p: &Preset, set: bool) {
     }
 }
 
-/// A preset: name, hint ("21 notes · Stream" or "modified"), "×" and "set".
-fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> Option<BlockClick> {
-    let sw = strip_w(u);
-    let strip = Rect::new(r.right() - sw, r.y, sw, r.h);
-    let body = Rect::new(r.x, r.y, r.w - strip.w, r.h);
-    let split = if crate::platform::touch() { 0.5 } else { 0.46 };
-    let (del, set) = (Rect::new(strip.x, r.y, strip.w, r.h * split), Rect::new(strip.x, r.y + r.h * split, strip.w, r.h * (1.0 - split)));
+/// A preset: name and hint ("21 notes · Stream" or "modified"). True when clicked.
+fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> bool {
     let on = look == Look::Active;
     draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
     if look == Look::Modified {
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * u, ACCENT);
     }
     let (fg, dim) = if on { (BG, BG) } else { (TEXT, TEXT_DIM) };
-    let room = body.w - 16.0 * u;
-    text(&f.bold, &fit(&f.bold, &p.name, 16.0 * u, room), body.x + 8.0 * u, body.y + body.h * 0.34, 16.0 * u, fg);
+    let room = r.w - 16.0 * u;
+    text(&f.bold, &fit(&f.bold, &p.name, 16.0 * u, room), r.x + 8.0 * u, r.y + r.h * 0.34, 16.0 * u, fg);
     let s = p.settings;
     let hint = match look {
         Look::Modified => tr.modified.to_owned(),
         _ => format!("{} {} · {}", s.high - s.low + 1, tr.notes_count, tr.kinds[s.kind.min(1)]),
     };
-    text(&f.regular, &fit(&f.regular, &hint, 12.0 * u, room), body.x + 8.0 * u, body.y + body.h * 0.72, 12.0 * u, dim);
-    let lit = |c: Rect| if c.contains(m.pos) { fg } else { dim };
-    tint(del, TINT_DEL, del.contains(m.pos));
-    tint(set, TINT_SET, set.contains(m.pos));
-    centered(&f.bold, "×", del, 16.0 * u, lit(del));
-    centered(&f.regular, tr.set, set, 12.0 * u, lit(set));
-    if m.clicked(del) {
-        Some(BlockClick::Delete)
-    } else if m.clicked(set) {
-        Some(BlockClick::Set)
-    } else {
-        m.clicked(body).then_some(BlockClick::Load)
-    }
+    text(&f.regular, &fit(&f.regular, &hint, 12.0 * u, room), r.x + 8.0 * u, r.y + r.h * 0.72, 12.0 * u, dim);
+    m.clicked(r)
 }
 
 /// The name being typed, with a blinking cursor; `taken` outlines it in red and says so.
@@ -469,15 +442,10 @@ fn name_field(f: &Fonts, r: Rect, text_: &str, taken: bool, tr: &Tr, u: f32) {
 pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&VoiceState>) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
     let presets = db.presets();
-    let u = start_unit(w, h, presets.len()).max(1e-3);
-    let fl = flow(content_w(w, u), presets.len(), h / u, block_h(u));
-    // The list was open at the start of the frame; a window that grew wide again has no list to show.
-    let listing = st.menu && fl.compact;
-    st.menu = listing;
-    // What holds the keyboard is decided once, before anything is drawn (see `key_action`). An open list takes
-    // Enter and Escape like a dialog.
+    let u = start_unit(w, h).max(1e-3);
+    let fl = flow(content_w(w, u), h / u, block_h(u));
+    // What holds the keyboard is decided once, before anything is drawn (see `key_action`).
     let open = match (&st.sound, &st.confirm, &st.editing, &st.drag) {
-        _ if listing => Open::Dialog,
         (Some(_), _, _, _) | (_, Some(_), _, _) => Open::Dialog,
         (_, _, Some(_), _) => Open::Field,
         (_, _, _, Some(_)) => Open::Drag,
@@ -532,84 +500,83 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let label = |x: f32, y: f32, s: &str| text(&f.regular, &s.to_uppercase(), x, (y + 11.0) * u, 14.0 * u, TEXT_DIM);
 
     label(x0, 80.0, tr.presets);
-    let per_line = fl.per_line;
-    let (gap, bw, bh) = (10.0 * u, (cw - (per_line - 1) as f32 * 10.0 * u) / per_line as f32, block_h(u));
-    let slot = |i: usize| Rect::new(x0 + (i % per_line) as f32 * (bw + gap), (100.0 + (bh + 8.0) * (i / per_line) as f32) * u, bw, bh * u);
+    // One line of presets between two arrows (a swipe also moves it), and under it the actions on the selected preset.
+    let (k, gap, bh) = (fl.per_line, 10.0 * u, block_h(u));
+    let aw = (40.0 * u).max(touch_min());
+    let strip = Rect::new(x0 + aw + gap, 100.0 * u, cw - 2.0 * (aw + gap), bh * u);
+    let bw = ((strip.w - (k - 1) as f32 * gap) / k as f32).max(0.0);
+    let slot = |i: usize| Rect::new(strip.x + i as f32 * (bw + gap), strip.y, bw, strip.h);
     let current = active(st.selected, &presets, &st.settings);
     let now = crate::now_ms();
     let held = crate::platform::touch() && st.long.held(m.down, m.pos, now, 8.0 * crate::platform::density());
     let mut field = None;
-    // Compact: the drop-down, then "+", "set" and "×" (they act on the selected preset), or the name field over all.
-    let bar = Rect::new(x0, 100.0 * u, cw, bh * u);
-    let (btn_w, btn_gap) = ((40.0 * u).max(touch_min()), 8.0 * u);
-    let btn = |i: usize| Rect::new(bar.right() - (3 - i) as f32 * (btn_w + btn_gap) + btn_gap, bar.y, btn_w, bar.h);
-    let menu = Rect::new(bar.x, bar.y, btn(0).x - btn_gap - bar.x, bar.h);
-    let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
-    if fl.compact && st.editing.is_some() {
-        field = Some(bar);
-    } else if fl.compact {
-        let label = match chosen {
-            Some(p) if current == Some(p.id) => p.name.clone(),
-            Some(p) => format!("{} · {}", p.name, tr.modified),
-            None => tr.no_preset.to_owned(),
-        };
-        if dropdown_button(f, m, menu, &fit(&f.bold, &label, 18.0 * u, menu.w - 40.0 * u), u) && !presets.is_empty() {
-            (st.menu, st.last_click) = (true, chosen.map(|p| (p.id, now)));
+    let selected_at = presets.iter().position(|p| Some(p.id) == st.selected).filter(|_| st.shown != st.selected);
+    st.first = carousel_first(st.first, presets.len(), k, selected_at);
+    st.shown = st.selected;
+    if arrow_button(m, Rect::new(x0, strip.y, aw, strip.h), true, st.first > 0, u) {
+        st.first -= 1;
+    }
+    if arrow_button(m, Rect::new(x0 + cw - aw, strip.y, aw, strip.h), false, st.first + k < presets.len(), u) {
+        st.first += 1;
+    }
+    // A drag along the line moves it by whole blocks; blocks see no mouse during that gesture, its release included.
+    let mut bm = m;
+    if let Some((sx, first0, mut dragged)) = st.swipe {
+        let dx = m.pos.x - sx;
+        dragged |= dx.abs() > 8.0 * crate::platform::density();
+        if dragged {
+            st.first = carousel_first((first0 as f32 - dx / (bw + gap)).round().max(0.0) as usize, presets.len(), k, None);
+            bm = Mouse::NONE;
         }
-        if held && menu.contains(m.press) && let Some(p) = chosen {
+        st.swipe = m.down.then_some((sx, first0, dragged));
+    }
+    if m.pressed && strip.contains(m.press) && st.swipe.is_none() {
+        st.swipe = Some((m.pos.x, st.first, false));
+    }
+    if presets.is_empty() {
+        centered(&f.regular, tr.no_preset, strip, 18.0 * u, TEXT_DIM);
+    }
+    for (i, p) in presets.iter().enumerate().skip(st.first).take(k) {
+        let r = slot(i - st.first);
+        if held && r.contains(m.press) && !st.swipe.is_some_and(|s| s.2) {
             st.edit(Some(p.id), p.name.clone());
         }
-        let enabled = [presets.len() < MAX_PRESETS, chosen.is_some_and(|p| !p.settings.same_game(&st.settings)), chosen.is_some()];
-        for (i, (label, fs)) in [("+", 26.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
-            let r = btn(i);
+        let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
+        if preset_block(f, bm, r, p, look, tr, u) {
+            st.settings = p.settings;
+            st.selected = Some(p.id);
+            if !crate::platform::touch() && is_double_click(st.last_click, p.id, now) {
+                st.edit(Some(p.id), p.name.clone());
+                st.last_click = None;
+            } else {
+                st.last_click = Some((p.id, now));
+            }
+        }
+    }
+    // The actions: "+", "Rename", "set" and "×" (the last three act on the selected preset), or the name field over them.
+    let bar = Rect::new(x0, (100.0 + bh + 8.0) * u, cw, bh * u);
+    let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
+    if st.editing.is_some() {
+        field = Some(bar);
+    } else {
+        let enabled = [presets.len() < MAX_PRESETS, chosen.is_some(), chosen.is_some_and(|p| !p.settings.same_game(&st.settings)), chosen.is_some()];
+        let widths = [40.0, 96.0, 64.0, 40.0];
+        let mut x = bar.x;
+        for (i, (label, fs)) in [("+", 26.0), (tr.rename, 14.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
+            let r = Rect::new(x, bar.y, (widths[i] * u).max(touch_min()), bar.h);
+            x = r.right() + 8.0 * u;
             let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
-            tint(r, [TINT_ADD, TINT_SET, TINT_DEL][i], enabled[i] && r.contains(m.pos));
+            if let Some(c) = [Some(TINT_ADD), None, Some(TINT_SET), Some(TINT_DEL)][i] {
+                tint(r, c, enabled[i] && r.contains(m.pos));
+            }
             if !enabled[i] {
                 draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.6, ..SURFACE });
             }
             match (hit, i, chosen) {
                 (true, 0, _) => st.edit(None, String::new()),
-                (true, k, Some(p)) => preset_action(st, db, p, k == 1),
+                (true, 1, Some(p)) => st.edit(Some(p.id), p.name.clone()),
+                (true, k, Some(p)) => preset_action(st, db, p, k == 2),
                 _ => {}
-            }
-        }
-    }
-    for (i, p) in presets.iter().enumerate().filter(|_| !fl.compact) {
-        let r = slot(i);
-        if st.editing.as_ref().is_some_and(|ed| ed.target == Some(p.id)) {
-            field = Some(r);
-            continue;
-        }
-        if held && r.contains(m.press) && m.press.x < r.right() - strip_w(u) {
-            st.edit(Some(p.id), p.name.clone());
-        }
-        let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
-        match preset_block(f, m, r, p, look, tr, u) {
-            Some(BlockClick::Load) => {
-                st.settings = p.settings;
-                st.selected = Some(p.id);
-                if !crate::platform::touch() && is_double_click(st.last_click, p.id, now) {
-                    st.edit(Some(p.id), p.name.clone());
-                    st.last_click = None;
-                } else {
-                    st.last_click = Some((p.id, now));
-                }
-            }
-            Some(BlockClick::Set) => preset_action(st, db, p, true),
-            Some(BlockClick::Delete) => preset_action(st, db, p, false),
-            None => {}
-        }
-    }
-    if presets.len() < MAX_PRESETS && !fl.compact {
-        let r = slot(presets.len());
-        if st.editing.as_ref().is_some_and(|ed| ed.target.is_none()) {
-            field = Some(r);
-        } else {
-            draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
-            tint(r, TINT_ADD, r.contains(m.pos));
-            centered(&f.bold, "+", r, 26.0 * u, TEXT);
-            if m.clicked(r) {
-                st.edit(None, String::new());
             }
         }
     }
@@ -745,28 +712,6 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         next = Some(start_game(db, st.settings, current));
     }
 
-    // The open preset list covers what is under it, so it comes last.
-    if listing {
-        let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
-        let at = presets.iter().position(|p| Some(p.id) == st.selected).unwrap_or(usize::MAX);
-        let bounds = Rect::new(0.0, st.scroll.offset, w, h);
-        match dropdown_list(f, Mouse::now(), menu, &names, at, bounds, crate::platform::escape_pressed(), u) {
-            Some(Choice::Pick(i)) => {
-                (st.settings, st.selected, st.menu) = (presets[i].settings, Some(presets[i].id), false);
-            }
-            Some(Choice::Close) => {
-                st.menu = false;
-                // The second click of a double click on the button renames the preset, as on a block.
-                let live = Mouse::now();
-                if let Some(p) = chosen.filter(|p| !crate::platform::touch() && live.released && menu.contains(live.pos) && is_double_click(st.last_click, p.id, now)) {
-                    st.edit(Some(p.id), p.name.clone());
-                    st.last_click = None;
-                }
-            }
-            None => {}
-        }
-    }
-
     // Dialogs are drawn on the window, not on the scrolled screen.
     set_default_camera();
     set_view(0.0, false);
@@ -885,84 +830,81 @@ mod tests {
     }
 
     #[test]
-    fn preset_line_count() {
-        for (n, lines) in [(0, 1), (7, 1), (8, 2), (9, 2), (15, 2), (16, 2)] {
-            assert_eq!(preset_lines(n, 8), lines, "{n} presets");
-        }
-        // Narrower rows: the same presets take more lines, and the "+" block only while there is room for it.
-        assert_eq!(preset_lines(9, 4), 3);
-        assert_eq!(preset_lines(15, 4), 4);
-        assert_eq!(preset_lines(16, 4), 4);
-        assert_eq!(preset_lines(0, 0), 1);
+    fn the_carousel_keeps_its_window_full_and_the_selection_in_view() {
+        assert_eq!(carousel_first(5, 3, 4, None), 0, "fewer presets than blocks");
+        assert_eq!(carousel_first(9, 10, 4, None), 6, "never past the last full window");
+        assert_eq!(carousel_first(2, 10, 4, Some(1)), 1, "selection on the left");
+        assert_eq!(carousel_first(2, 10, 4, Some(8)), 5, "selection on the right");
+        assert_eq!(carousel_first(2, 10, 4, Some(3)), 2, "already in view");
+        assert_eq!(carousel_first(0, 0, 4, None), 0);
     }
 
     #[test]
     fn the_mock_up_width_gives_the_mock_up_layout() {
-        for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 154.0, 212.0), (16, 208.0, 158.0)] {
-            let fl = flow(1232.0, n, 720.0, BLOCK_H);
-            assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (8, 4, true, false), "{n} presets");
+        for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 208.0, 158.0), (16, 208.0, 158.0)] {
+            let fl = flow(1232.0, 720.0, BLOCK_H);
+            assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (7, 4, true, false), "{n} presets");
             assert_eq!((fl.hdr_y, fl.band_h, fl.slider_y), (hdr_y, band_h, hdr_y + 142.0 + band_h + 8.0), "{n} presets");
             assert_eq!(fl.go_row(true), (fl.slider_y + 90.0, fl.slider_y + 94.0));
-            // With one line of presets the closed section's GO row is where the old layout put it.
+            // The presets are one line and the actions another: the closed section's GO row sits under its header.
             assert_eq!(fl.go_row(false).1, fl.hdr_y + 48.0);
         }
-        assert_eq!(flow(1232.0, 9, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
-        assert_eq!(flow(1232.0, 9, 720.0, BLOCK_H).min_h, 720.0);
+        assert_eq!(flow(1232.0, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
+        assert_eq!(flow(1232.0, 720.0, BLOCK_H).min_h, 720.0);
     }
 
     #[test]
     fn a_narrower_content_rearranges_before_anything_shrinks() {
         // Half screen at the height's scale (1.18): 760 units of content.
-        let fl = flow(760.0 - 0.0, 9, 1080.0 / 1.18, BLOCK_H);
+        let fl = flow(760.0 - 0.0, 1080.0 / 1.18, BLOCK_H);
         assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (4, 2, false, false));
         // Narrower: the type goes above the clef, one slider per row.
-        let fl = flow(560.0, 9, 2000.0, BLOCK_H);
+        let fl = flow(560.0, 2000.0, BLOCK_H);
         assert_eq!((fl.per_line, fl.cols, fl.stacked), (3, 1, true));
         assert_eq!(fl.go_row(true).1, fl.go_row(true).0 + 78.0);
         // The notes band takes what the rest leaves, within its bounds.
-        assert_eq!(flow(1232.0, 9, 10_000.0, BLOCK_H).band_h, BAND_MAX);
-        assert_eq!(flow(1232.0, 9, 0.0, BLOCK_H).band_h, BAND_MIN);
+        assert_eq!(flow(1232.0, 10_000.0, BLOCK_H).band_h, BAND_MAX);
+        assert_eq!(flow(1232.0, 0.0, BLOCK_H).band_h, BAND_MIN);
         // More width never needs more height.
-        let heights: Vec<f32> = (470..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0, BLOCK_H).min_h).collect();
+        let heights: Vec<f32> = (470..=1232).step_by(4).map(|cw| flow(cw as f32, 0.0, BLOCK_H).min_h).collect();
         assert!(heights.windows(2).all(|p| p[1] <= p[0]));
     }
 
     #[test]
-    fn a_phone_width_gets_one_preset_drop_down() {
-        // 3 blocks fit from 455 units; below, one line holds the drop-down however many presets there are.
-        assert!(!flow(455.0, 16, 2000.0, BLOCK_H).compact);
-        for cw in [454.0, 312.0, 100.0] {
-            let (one, many) = (flow(cw, 1, 2000.0, BLOCK_H), flow(cw, 16, 2000.0, BLOCK_H));
-            assert!(one.compact && many.compact && many.hdr_y == one.hdr_y, "{cw}");
+    fn the_presets_are_always_one_line() {
+        let hdr = flow(1232.0, 720.0, BLOCK_H).hdr_y;
+        assert_eq!(hdr, 100.0 + 2.0 * (BLOCK_H + 8.0));
+        for cw in [1232.0, 760.0, 455.0, 312.0, 100.0] {
+            let fl = flow(cw, 2000.0, BLOCK_H);
+            assert!(fl.hdr_y == hdr && fl.per_line >= 1, "{cw}");
         }
-        assert_eq!(flow(312.0, 16, 2000.0, BLOCK_H).hdr_y, 100.0 + BLOCK_H + 8.0);
     }
 
     #[test]
     fn the_start_scale_follows_the_height_while_the_arrangement_fits() {
         for (w, h) in [(1280.0, 720.0), (1366.0, 768.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
-            assert!((start_unit(w, h, 9) - h / 720.0).abs() < 1e-4, "{w}x{h}");
+            assert!((start_unit(w, h) - h / 720.0).abs() < 1e-4, "{w}x{h}");
         }
         // A half screen (tall and narrow) rearranges instead of scaling by 960/1280 = 0.75.
-        let u = start_unit(960.0, 1080.0, 9);
+        let u = start_unit(960.0, 1080.0);
         assert!(u > 1.1 && u < 1.5, "{u}");
-        let fl = flow(content_w(960.0, u), 9, 1080.0 / u, BLOCK_H);
-        assert_eq!((fl.per_line, fl.cols, fl.wide), (5, 2, false));
+        let fl = flow(content_w(960.0, u), 1080.0 / u, BLOCK_H);
+        assert_eq!((fl.per_line, fl.cols, fl.wide), (4, 2, false));
     }
 
     #[test]
     fn the_start_screen_always_fits_its_window() {
         for (w, h) in [(1.0, 1.0), (320.0, 200.0), (600.0, 1080.0), (800.0, 600.0), (960.0, 1080.0), (1280.0, 960.0), (1280.0, 720.0), (3840.0, 400.0), (800.0, 2000.0), (3840.0, 2160.0)] {
             for presets in [0, 1, 7, 8, 9, 15, 16] {
-                let u = start_unit(w, h, presets);
+                let u = start_unit(w, h);
                 assert!(u.is_finite() && u > 0.0, "{w}x{h} {presets}: {u}");
-                let fl = flow(content_w(w, u), presets, h / u, BLOCK_H);
+                let fl = flow(content_w(w, u), h / u, BLOCK_H);
                 assert!(fl.min_h * u <= h + 0.5, "{w}x{h} {presets}: {} * {u}", fl.min_h);
                 // The sliders and the buttons stay inside the width.
                 assert!(fl.colw > 0.0 && fl.per_line >= 1 && fl.band_h >= BAND_MIN);
             }
         }
-        assert_eq!(start_unit(0.0, 0.0, 9), 0.0);
+        assert_eq!(start_unit(0.0, 0.0), 0.0);
     }
 
     #[test]
