@@ -29,6 +29,15 @@ pub const WRONG: Color = rgb(0xd1, 0x38, 0x38);
 pub const RIGHT: Color = rgb(0x1e, 0x7a, 0x46);
 pub const RIGHT_HALO: Color = Color::new(46.0 / 255.0, 157.0 / 255.0, 91.0 / 255.0, 0.35);
 pub const CURRENT: Color = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, 0.2);
+/// Light colour filters that tell the preset buttons apart: create (green), overwrite (blue), delete (red).
+pub const TINT_ADD: Color = Color::new(0.18, 0.62, 0.35, 0.4);
+pub const TINT_SET: Color = Color::new(0.25, 0.5, 0.95, 0.4);
+pub const TINT_DEL: Color = Color::new(0.85, 0.25, 0.25, 0.4);
+
+/// Lays a colour filter over a button; a hovered one is stronger.
+pub fn tint(r: Rect, c: Color, hover: bool) {
+    draw_rectangle(r.x, r.y, r.w, r.h, Color { a: if hover { c.a * 1.5 } else { c.a }, ..c });
+}
 pub const DIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
 const ACCENT_DOWN: Color = Color::new(ACCENT.r * 0.8, ACCENT.g * 0.8, ACCENT.b * 0.8, 1.0);
 const BUTTON_HOVER: Color = Color::new((BUTTON.r + BUTTON_DOWN.r) / 2.0, (BUTTON.g + BUTTON_DOWN.g) / 2.0, (BUTTON.b + BUTTON_DOWN.b) / 2.0, 1.0);
