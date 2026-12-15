@@ -521,6 +521,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         if link(f, m, r, label, 18.0 * u) {
             if stats {
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
+                crate::charts::clear_tap();
                 next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0, drag: Default::default() }, progress: Progress::new(db.stats_data(), db.presets(), st.selected) }));
             } else {
                 let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true), db.flag_or("midi", true), db.flag_or("midi_octave", true)];

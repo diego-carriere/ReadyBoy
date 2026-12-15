@@ -27,7 +27,7 @@ use i18n::Tr;
 use page::PageGame;
 use charts::{chart_rects, controls_layout, draw_bars, draw_lines, time_unit};
 use staff::{draw_page, draw_zone};
-use stats::{Metric, Progress, bucket_label, range_label, series, time_played};
+use stats::{Metric, Progress, bucket_label, bucket_title, range_label, series, time_played};
 use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
 use midi::Midi;
@@ -208,6 +208,11 @@ fn page_window_size(clef: usize, w: f32, h: f32) -> Option<(f32, f32)> {
         th += ((page::page_h(clef, page::MEASURES) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
     }
     (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
+}
+
+/// One decimal at most, for a mean in a tooltip.
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
 }
 
 /// "m:ss" counting up, whole seconds.
@@ -512,6 +517,7 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
     let (Some(w), Some(data)) = (p.window(), p.data.as_ref()) else { return };
     centered(&f.bold, &range_label(&w, &tr.months), c.range, 16.0 * u, TEXT);
     let x_labels: Vec<String> = (0..w.buckets.len()).map(|i| bucket_label(&w, i, &tr.months)).collect();
+    let x_tips: Vec<String> = (0..w.buckets.len()).map(|i| bucket_title(&w, i, &tr.months)).collect();
     let preset = p.preset();
     let page = preset.is_some_and(|x| x.settings.kind == PAGE);
     let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (area.bottom() - c.bottom - 16.0 * u).max(0.0));
@@ -525,17 +531,17 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
         Some(x) => {
             let title = if page { tr.right_answers } else { tr.score_title };
             let s = series(&data.games, x.id, &w, Metric::Score);
-            draw_lines(f, rects[0], title, mean(tr.legend_max), &s, &x_labels, 1.0, &|v| format!("{v}"), tr.no_games, u);
+            draw_lines(f, m, rects[0], title, mean(tr.legend_max), &s, &x_labels, &x_tips, 1.0, &|v| round1(v).to_string(), tr.no_games, u);
             if page {
                 let s = series(&data.games, x.id, &w, Metric::Time);
-                draw_lines(f, rects[1], tr.time_title, mean(tr.legend_best), &s, &x_labels, 1000.0, &|v| chrono_label(v * 1000.0), tr.no_games, u);
+                draw_lines(f, m, rects[1], tr.time_title, mean(tr.legend_best), &s, &x_labels, &x_tips, 1000.0, &|v| chrono_label(v * 1000.0), tr.no_games, u);
             }
         }
     }
     let played: Vec<f64> = time_played(&data.games, &w).into_iter().map(|ms| ms as f64).collect();
     let unit_ms = time_unit(played.iter().copied().fold(0.0, f64::max));
-    let label = |v: f64| if unit_ms < 3_600_000.0 { format!("{v} min") } else { format!("{v} h") };
-    draw_bars(f, rects[rects.len() - 1], tr.time_played, &played, &x_labels, unit_ms, &label, tr.no_games, u);
+    let label = |v: f64| if unit_ms < 3_600_000.0 { format!("{} min", round1(v)) } else { format!("{} h", round1(v)) };
+    draw_bars(f, m, rects[rects.len() - 1], tr.time_played, &played, &x_labels, &x_tips, unit_ms, &label, tr.no_games, u);
 }
 
 /// The open preset list, drawn last so it covers the charts.

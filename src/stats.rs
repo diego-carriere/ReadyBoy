@@ -94,6 +94,19 @@ pub fn bucket_label(w: &Window, i: usize, months: &[&str; 12]) -> String {
     }
 }
 
+/// Bucket `i` in full, for a tooltip: "Dec 15", "Dec 8 \u{2013} Dec 14" or "Dec 2026".
+pub fn bucket_title(w: &Window, i: usize, months: &[&str; 12]) -> String {
+    let b = w.buckets[i];
+    match w.grain {
+        Grain::Day => day_name(b.first, months),
+        Grain::Week => format!("{} \u{2013} {}", day_name(b.first, months), day_name(b.last, months)),
+        Grain::Month => {
+            let (y, m, _) = civil_from_days(b.first);
+            format!("{} {y}", months[m as usize - 1])
+        }
+    }
+}
+
 /// The span of the window: "Nov 16 – Dec 15", or "Jan 2026 – Dec 2026" for months.
 pub fn range_label(w: &Window, months: &[&str; 12]) -> String {
     let (first, last) = (w.buckets[0].first, w.buckets[w.buckets.len() - 1]);
@@ -362,6 +375,9 @@ mod tests {
         assert_eq!(bucket_label(&window(Period::D30, 0, t, None), 29, &MONTHS), "15");
         assert_eq!(bucket_label(&window(Period::D90, 0, t, None), 12, &MONTHS), "Dec 14");
         assert_eq!(bucket_label(&window(Period::D365, 0, t, None), 11, &MONTHS), "Dec");
+        assert_eq!(bucket_title(&window(Period::D30, 0, t, None), 29, &MONTHS), "Dec 15");
+        assert_eq!(bucket_title(&window(Period::D90, 0, t, None), 12, &MONTHS), "Dec 14 \u{2013} Dec 15");
+        assert_eq!(bucket_title(&window(Period::D365, 0, t, None), 11, &MONTHS), "Dec 2026");
         assert_eq!(range_label(&window(Period::D30, 0, t, None), &MONTHS), "Nov 16 \u{2013} Dec 15");
         assert_eq!(range_label(&window(Period::D365, 0, t, None), &MONTHS), "Jan 2026 \u{2013} Dec 2026");
     }
