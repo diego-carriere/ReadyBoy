@@ -1,5 +1,5 @@
 //! The start screen: presets, a collapsible "Game settings" section (game type, clef, note range with draggable
-//! ends, three sliders, only the interval for a page game), then the metronome, best score and GO.
+//! ends, a note source (random or tunes), sliders: no duration or speed for a page, no interval for tunes), then the metronome, best score and GO.
 
 use macroquad::prelude::*;
 
@@ -333,6 +333,31 @@ fn content_w(w: f32, u: f32) -> f32 {
     (w / u - 2.0 * MARGIN).clamp(0.0, CONTENT_MAX)
 }
 
+/// Content width, in units, under which the type, the note source and the clef go one above the other.
+const STACK_BELOW: f32 = 700.0;
+
+/// A slider cell of the settings section.
+#[derive(Clone, Copy, Debug)]
+pub enum Cell {
+    Interval,
+    Duration,
+    Speed,
+    Values,
+}
+
+/// Position of `cell` among the section's slider cells, `None` when the game does not show it: a page has no
+/// duration or speed, a melody game no interval (the tune sets the notes). The cells shown are packed first.
+pub fn cell_slot(page: bool, melody: bool, cell: Cell) -> Option<usize> {
+    let shown = [!melody, !page, !page, true];
+    let i = cell as usize;
+    shown[i].then(|| shown[..i].iter().filter(|&&b| b).count())
+}
+
+/// GO needs a tune that fits when the game plays tunes.
+pub fn go_enabled(s: &Settings) -> bool {
+    !s.melody || crate::melody::any_fits(s)
+}
+
 /// How the start screen is arranged for a content width, in units (the 1280x720 mock-up is 1232 wide). A narrower
 /// window first gets fewer presets and sliders per row, the type above the clef, the best score and GO under the
 /// metronome; only when even that does not fit does everything shrink (`start_unit`).
@@ -360,8 +385,8 @@ pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
     let cw = cw.max(0.0);
     // The carousel line, then the actions.
     let hdr_y = 100.0 + (block_h + 8.0) * 2.0;
-    let stacked = cw < 652.0;
-    let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
+    let stacked = cw < STACK_BELOW;
+    let notes_y = hdr_y + 32.0 + if stacked { 264.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
     let cols = (((cw + COL_GAP) / (SLIDER_MIN + COL_GAP)).floor() as usize).clamp(1, 4);
     let rows = 4_usize.div_ceil(cols) as f32;
@@ -778,12 +803,19 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let cell = |i: usize| Rect::new(x0 + (i % fl.cols) as f32 * (fl.colw + COL_GAP) * u, (fl.slider_y + 90.0 * (i / fl.cols) as f32) * u, fl.colw * u, 70.0 * u);
     if st.open {
         let s0 = fl.hdr_y + 32.0;
-        // Type beside the clef, or above it when the window is too narrow for both.
-        let tw = if fl.stacked { cw } else { (cw - 32.0 * u) / 3.0 };
-        let (clef_x, clef_y, clef_w) = if fl.stacked { (x0, s0 + 88.0, cw) } else { (x0 + tw + 32.0 * u, s0, cw - tw - 32.0 * u) };
+        // Type, note source and clef side by side (a quarter, a quarter and a half), or one above the other when the
+        // window is too narrow.
+        let gap = 32.0 * u;
+        let tw = if fl.stacked { cw } else { (cw - 2.0 * gap) / 4.0 };
+        let (src_x, src_y) = if fl.stacked { (x0, s0 + 88.0) } else { (x0 + tw + gap, s0) };
+        let (clef_x, clef_y, clef_w) = if fl.stacked { (x0, s0 + 176.0, cw) } else { (x0 + 2.0 * (tw + gap), s0, cw - 2.0 * (tw + gap)) };
         label(x0, s0, tr.kind_label);
+        label(src_x, src_y, tr.source_label);
         label(clef_x, clef_y, tr.clef_label);
         segmented(f, m, Rect::new(x0, (s0 + 20.0) * u, tw, 60.0 * u), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
+        let mut source = usize::from(st.settings.melody);
+        segmented(f, m, Rect::new(src_x, (src_y + 20.0) * u, tw, 60.0 * u), &[("", tr.sources[0]), ("", tr.sources[1])], &mut source, u);
+        st.settings.melody = source == 1;
         let mut clef = st.settings.clef;
         let clefs = [("\u{1D11E}", tr.clefs[0]), ("\u{1D122}", tr.clefs[1]), ("\u{1D11E}\u{1D122}", tr.clefs[2])];
         segmented(f, m, Rect::new(clef_x, (clef_y + 20.0) * u, clef_w, 60.0 * u), &clefs, &mut clef, u);
@@ -815,16 +847,19 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
 
         let s = st.settings;
         let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
-        slider(f, m, cell(0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
+        // A melody game has no interval: the tune sets the notes.
+        if let Some(i) = cell_slot(page, s.melody, Cell::Interval) {
+            slider(f, m, cell(i), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
+        }
         let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
         // A page does not scroll and has no clock: duration and speed are hidden and kept for stream.
-        if !page {
-            slider(f, m, cell(1), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
-            slider(f, m, cell(2), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+        if let (Some(i), Some(j)) = (cell_slot(page, s.melody, Cell::Duration), cell_slot(page, s.melody, Cell::Speed)) {
+            slider(f, m, cell(i), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
+            slider(f, m, cell(j), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
         }
         st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
         // The note values share one cell: three linked sliders, each taking from or giving to the others.
-        let values = cell(if page { 1 } else { 3 });
+        let values = cell(cell_slot(page, s.melody, Cell::Values).unwrap_or(0));
         for i in 0..3 {
             let share = [st.settings.quarter(), st.settings.half, st.settings.eighth][i];
             let row = Rect::new(values.x, values.y + values.h * i as f32 / 3.0, values.w, values.h / 3.0);
@@ -844,11 +879,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let m = place(scrolled - spare);
     slider(f, m, Rect::new(x0, metro_y * u, fl.colw * u, 70.0 * u), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     let go = Rect::new(x0 + cw - 170.0 * u, go_y * u, 170.0 * u, 62.0 * u);
-    let value = best_label(st.best(db, current));
+    let playable = go_enabled(&st.settings);
+    let value = if playable { best_label(st.best(db, current)) } else { String::new() };
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
     let vx = go.x - 24.0 * u - vw;
     let label_w = text_width(&f.regular, tr.best_for_settings, 18.0 * u);
-    if vx - 14.0 * u - label_w >= x0 {
+    if !playable {
+        // No tune fits the range: GO waits for a wider one.
+        text_right(&f.regular, tr.no_melody, go.x - 24.0 * u, cy, 18.0 * u, ACCENT);
+    } else if vx - 14.0 * u - label_w >= x0 {
         text(&f.bold, &value, vx, cy, 30.0 * u, TEXT);
         text_right(&f.regular, tr.best_for_settings, vx - 14.0 * u, cy, 18.0 * u, TEXT_DIM);
     } else {
@@ -856,7 +895,11 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         text(&f.bold, &value, vx, cy + 12.0 * u, 30.0 * u, TEXT);
         text_right(&f.regular, tr.best_for_settings, vx + vw, cy - 22.0 * u, 14.0 * u, TEXT_DIM);
     }
-    if button_hint(f, m, go, "GO!", tr.enter, 28.0 * u, true) || action == Some(KeyAction::Go) {
+    let go_clicked = button_hint(f, if playable { m } else { Mouse::NONE }, go, "GO!", tr.enter, 28.0 * u, true);
+    if !playable {
+        draw_rectangle(go.x, go.y, go.w, go.h, Color { a: 0.6, ..BG });
+    }
+    if playable && (go_clicked || action == Some(KeyAction::Go)) {
         db.save_settings(&st.settings);
         db.set_setting("metronome", st.metronome.checked_sub(1).map_or(0, |k| TEMPOS[k]));
         db.set_setting("preset", st.selected.unwrap_or(0));
@@ -1120,6 +1163,33 @@ mod tests {
         }
         assert_eq!(flow(1232.0, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
         assert_eq!(flow(1232.0, 720.0, BLOCK_H).min_h, 720.0);
+    }
+
+    #[test]
+    fn the_note_source_gets_its_own_row_when_stacked() {
+        let (wide, narrow) = (flow(1232.0, 720.0, BLOCK_H), flow(560.0, 2000.0, BLOCK_H));
+        assert_eq!((wide.notes_y - wide.hdr_y, narrow.notes_y - narrow.hdr_y), (32.0 + 88.0, 32.0 + 264.0));
+        assert!(flow(STACK_BELOW - 1.0, 0.0, BLOCK_H).stacked && !flow(STACK_BELOW, 0.0, BLOCK_H).stacked);
+    }
+
+    #[test]
+    fn sliders_move_up_when_melodies_hide_some() {
+        use Cell::*;
+        let cells = [Interval, Duration, Speed, Values];
+        assert_eq!(cells.map(|c| cell_slot(false, false, c)), [Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(cells.map(|c| cell_slot(true, false, c)), [Some(0), None, None, Some(1)]);
+        assert_eq!(cells.map(|c| cell_slot(false, true, c)), [None, Some(0), Some(1), Some(2)]);
+        assert_eq!(cells.map(|c| cell_slot(true, true, c)), [None, None, None, Some(0)]);
+    }
+
+    #[test]
+    fn go_needs_a_tune_that_fits() {
+        assert!(go_enabled(&Settings::default()));
+        let tunes = Settings { melody: true, ..Settings::default() };
+        assert!(go_enabled(&tunes));
+        assert!(!go_enabled(&Settings { low: 20, high: 21, ..tunes }));
+        // Random notes never need a tune.
+        assert!(go_enabled(&Settings { low: 20, high: 21, ..Settings::default() }));
     }
 
     #[test]

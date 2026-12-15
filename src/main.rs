@@ -1,4 +1,5 @@
 mod game;
+mod melody;
 mod page;
 mod i18n;
 mod charts;
@@ -38,6 +39,9 @@ use voice::Voice;
 const ENGINE: voice::MakeEngine = vosk_engine::load;
 #[cfg(target_os = "android")]
 const ENGINE: voice::MakeEngine = || Err("voice answers are not available on Android".into());
+
+/// The collection of tunes a melody game plays (`melody::parse` reads it).
+const MELODIES: &str = include_str!("../assets/melodies.txt");
 
 macro_rules! sounds {
     ($($n:literal)*) => { [$(include_bytes!(concat!("../assets/n", $n, ".ogg")) as &[u8],)* include_bytes!("../assets/coin.wav")] };
@@ -396,7 +400,11 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
             date,
             format!("{} · {} · {level}", tr.kinds[1], tr.clefs[s.clef.min(2)]),
             r.elapsed_ms.map_or("–".into(), |ms| time_label(ms as f64)),
-            if r.finished { format!("{}/{}", r.score, page::total(s.clef)) } else { "–".into() },
+            match (r.finished, s.melody) {
+                (false, _) => "–".into(),
+                (true, true) => r.score.to_string(), // a melody page ends on a tune: its length varies
+                (true, false) => format!("{}/{}", r.score, page::total(s.clef)),
+            },
             mark.into(),
         ];
     }
@@ -674,9 +682,21 @@ fn header(f: &Fonts, r: Rect, left: (&str, &str), right: (&str, &str), widest: &
     text_right(&f.regular, right.0, r.right() - pad - text_width(&f.bold, widest, big) - gap, y, small, INK);
 }
 
+/// "Melodies: A, B, C" for the end panel: as many titles as `fits`, then an ellipsis; empty without titles.
+fn melodies_line(label: &str, titles: &[&str], fits: impl Fn(&str) -> bool) -> String {
+    if titles.is_empty() {
+        return String::new();
+    }
+    let full = format!("{label}: {}", titles.join(", "));
+    if fits(&full) {
+        return full;
+    }
+    (1..titles.len()).rev().map(|k| format!("{label}: {}…", titles[..k].join(", "))).find(|l| fits(l)).unwrap_or_else(|| format!("{label}: …"))
+}
+
 /// Score panel over the dimmed game: `big` result, record line, `detail` line. Clicks outside it are ignored: a
 /// late click on a note must not close it. `Some(true)` plays again, `Some(false)` goes home.
-fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &str) -> Option<bool> {
+fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &str, tunes: &[&str]) -> Option<bool> {
     let pad = 24.0 * u;
     let b = modal_box(480.0 * u, 330.0 * u, pad);
     let row = |y: f32, hh: f32| Rect::new(b.x, b.y + y * u, b.w, hh * u);
@@ -704,6 +724,8 @@ fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &st
     };
     line(row(152.0, 30.0), &parts);
     centered(&f.regular, detail, row(186.0, 26.0), 18.0 * u, TEXT_DIM);
+    let played = melodies_line(tr.melodies_played, tunes, |t| text_width(&f.regular, t, 15.0 * u) <= b.w - 2.0 * pad);
+    centered(&f.regular, &played, row(214.0, 22.0), 15.0 * u, TEXT_DIM);
     let (gap, bh) = (12.0 * u, 60.0 * u);
     let bw = (b.w - 2.0 * pad - gap) / 2.0;
     let by = b.bottom() - pad - bh;
@@ -799,7 +821,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
         // The game was recorded when it ended: the panel only navigates.
         let (right, wrong) = tally(&g.answers);
         let detail = format!("{right} {} · {wrong} {}", tr.right, tr.wrong);
-        let again = end_panel(&a.fonts, tr, u, &g.score.to_string(), end_title(g.score, g.best), &detail)?;
+        let again = end_panel(&a.fonts, tr, u, &g.score.to_string(), end_title(g.score, g.best), &detail, &g.titles())?;
         return Some(if again { start_game(db, g.settings, preset) } else { Screen::Start });
     }
     None
@@ -861,7 +883,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         let wrong = g.answers.iter().filter(|a| !a.correct).count();
         let detail = format!("{} · {wrong} {}", time_label(elapsed), tr.wrong);
         let title = page_end_title(g.score, elapsed as i64, g.best);
-        let again = end_panel(f, tr, u, &format!("{}/{}", g.score, g.total()), title, &detail)?;
+        let again = end_panel(f, tr, u, &format!("{}/{}", g.score, g.total()), title, &detail, &g.titles())?;
         return Some(if again { start_game(db, g.settings, preset) } else { Screen::Start });
     }
     None
@@ -1218,6 +1240,17 @@ mod tests {
     }
 
     #[test]
+    fn the_melodies_line_fits_or_is_cut_at_a_title() {
+        let titles = ["Frère Jacques", "Au clair de la lune", "Ode to Joy"];
+        let fits = |n: usize| move |s: &str| s.chars().count() <= n;
+        assert_eq!(melodies_line("Melodies", &[], fits(99)), "");
+        assert_eq!(melodies_line("Melodies", &titles, fits(99)), "Melodies: Frère Jacques, Au clair de la lune, Ode to Joy");
+        assert_eq!(melodies_line("Melodies", &titles, fits(50)), "Melodies: Frère Jacques, Au clair de la lune…");
+        assert_eq!(melodies_line("Melodies", &titles, fits(30)), "Melodies: Frère Jacques…");
+        assert_eq!(melodies_line("Melodies", &titles, fits(5)), "Melodies: …");
+    }
+
+    #[test]
     fn history_labels() {
         let row = HistoryRow { month: 11, day: 30, time: "21:42".into(), settings: Settings::default(),
                                score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
@@ -1228,6 +1261,9 @@ mod tests {
         let page = HistoryRow { settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71,
                                 preset: Some("easy G+F".into()), ..row };
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));
+        // A melody page ends on a tune: its length is not the page's nominal count.
+        let tunes = HistoryRow { settings: Settings { melody: true, ..page.settings }, ..page };
+        assert_eq!(history_columns(&i18n::EN, &tunes)[3], "71");
     }
 
     #[test]

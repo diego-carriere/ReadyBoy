@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 
 use macroquad::rand::gen_range;
 
+use crate::melody::Picker;
+
 /// Lowest and highest note each clef can show. Clefs: 0 G, 1 F, 2 G+F. Notes: 0 = A1, 16 = C4, 32 = E6.
 pub const CLEF_SPAN: [(u8, u8); 3] = [(12, 32), (0, 20), (0, 32)];
 /// Range a clef starts with when it is chosen: the former level 1 of each clef.
@@ -29,11 +31,13 @@ pub struct Settings {
     pub half: u8,
     /// Share of eighth notes (they come in pairs), in percent (steps of 10); quarter notes are the rest.
     pub eighth: u8,
+    /// Play tunes of the collection instead of random notes.
+    pub melody: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240, half: 40, eighth: 0 }
+        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240, half: 40, eighth: 0, melody: false }
     }
 }
 
@@ -67,7 +71,7 @@ impl Settings {
     /// The same game: equal settings, except duration and speed, which a page game hides and ignores.
     pub fn same_game(&self, other: &Settings) -> bool {
         let (a, b) = (self, other);
-        (a.kind, a.clef, a.low, a.high, a.interval, a.half, a.eighth) == (b.kind, b.clef, b.low, b.high, b.interval, b.half, b.eighth)
+        (a.kind, a.clef, a.low, a.high, a.interval, a.half, a.eighth, a.melody) == (b.kind, b.clef, b.low, b.high, b.interval, b.half, b.eighth, b.melody)
             && (a.kind == PAGE || (a.duration_ms, a.max_speed) == (b.duration_ms, b.max_speed))
     }
 
@@ -86,6 +90,7 @@ impl Settings {
             max_speed: SPEEDS.iter().copied().min_by_key(|s| s.abs_diff(self.max_speed)).unwrap_or(SPEEDS[2]),
             half,
             eighth: ((self.eighth.min(100) + 5) / 10 * 10).min(100 - half),
+            melody: self.melody,
         }
     }
 }
@@ -158,6 +163,13 @@ pub struct Notes {
     pending: VecDeque<Dur>,
     half_odds: f32,
     pair_odds: f32,
+    /// Melody games: the tunes to play, the rest of the current one, and where each tune started (absolute index
+    /// of its first note, title). `produced` counts the notes handed out, `removed` those that left the queue.
+    picker: Option<Picker>,
+    tune: VecDeque<(u8, Dur)>,
+    starts: Vec<(usize, String)>,
+    produced: usize,
+    removed: usize,
 }
 
 impl Notes {
@@ -166,6 +178,7 @@ impl Notes {
         Notes {
             low: s.low as i32, high: s.high as i32, interval: s.interval as i32, last: None,
             queue: VecDeque::new(), seek: 0, pending: VecDeque::new(), half_odds, pair_odds,
+            picker: if s.melody { Picker::new(s) } else { None }, tune: VecDeque::new(), starts: Vec::new(), produced: 0, removed: 0,
         }
     }
 
@@ -209,10 +222,36 @@ impl Notes {
         n as u8
     }
 
+    /// The next note and value: the current tune's, or random ones when there is no tune to play.
+    fn make(&mut self) -> (u8, Dur) {
+        if let Some(p) = &mut self.picker {
+            if self.tune.is_empty() {
+                let (title, notes) = p.next_tune();
+                self.starts.push((self.produced, title));
+                self.tune.extend(notes);
+            }
+            self.produced += 1;
+            if let Some(note) = self.tune.pop_front() {
+                return note;
+            }
+        }
+        (self.generate(), self.next_dur())
+    }
+
+    /// True while the current tune has notes left to hand out (a page finishes its last tune).
+    pub fn mid_tune(&self) -> bool {
+        !self.tune.is_empty()
+    }
+
+    /// Titles of the tunes started by queue index `idx` (as `get`), in order.
+    pub fn titles(&self, idx: i32) -> Vec<&str> {
+        let reached = self.removed + usize::try_from(idx).unwrap_or(0);
+        self.starts.iter().filter(|(first, _)| *first <= reached).map(|(_, t)| t.as_str()).collect()
+    }
+
     pub fn next(&mut self) -> u8 {
         if self.seek == self.queue.len() {
-            let n = self.generate();
-            let d = self.next_dur();
+            let (n, d) = self.make();
             self.queue.push_back((n, false, d));
         }
         self.seek += 1;
@@ -224,7 +263,7 @@ impl Notes {
     }
 
     pub fn remove_first(&mut self) {
-        self.queue.pop_front();
+        self.removed += usize::from(self.queue.pop_front().is_some());
         self.seek = 0;
     }
 
@@ -381,6 +420,11 @@ impl Game {
         self.key = Some(key);
     }
 
+    /// Titles of the tunes the game has reached (melody games), in order.
+    pub fn titles(&self) -> Vec<&str> {
+        self.notes.titles(self.current)
+    }
+
     /// The note waiting for an answer.
     pub fn current_note(&self) -> Option<u8> {
         self.notes.get(self.current).map(|(n, _)| n)
@@ -494,6 +538,77 @@ mod tests {
         assert_eq!(placement(2, 16), (4.0, 1));
     }
 
+    fn tunes() -> Settings {
+        Settings { melody: true, clef: 2, low: 0, high: 32, half: 40, eighth: 30, ..Settings::default() }
+    }
+
+    #[test]
+    fn melody_notes_follow_a_tune() {
+        macroquad::rand::srand(3);
+        let mut q = Notes::new(&tunes());
+        let got: Vec<(u8, Dur)> = (0..60).map(|i| (q.next(), q.dur(i).unwrap())).collect();
+        let first = q.titles(0);
+        assert_eq!(first.len(), 1);
+        let title = first[0].to_string();
+        // Some version of that title, moved by whole octaves, is the start of the stream.
+        // (A phrase is the start of the whole tune: the longest match is the tune that was played.)
+        let len = crate::melody::collection().iter().filter(|v| v.title == title && v.notes.len() <= got.len()).filter_map(|v| {
+            let k = i32::from(got[0].0) - i32::from(v.notes[0].0);
+            v.notes.iter().zip(&got).all(|(a, b)| i32::from(b.0) - i32::from(a.0) == k && a.1 == b.1).then_some(v.notes.len())
+        }).max();
+        let len = len.expect("the stream starts with a tune") as i32;
+        assert_eq!((q.titles(len - 1).len(), q.titles(len).len()), (1, 2));
+        assert_ne!(q.titles(len)[0], q.titles(len)[1]);
+        assert!(!q.mid_tune() || got.len() as i32 > len);
+        // Notes leaving the stream do not move the tune boundaries.
+        q.remove_first();
+        assert_eq!((q.titles(len - 2).len(), q.titles(len - 1).len()), (1, 2));
+    }
+
+    #[test]
+    fn melody_stream_still_scrolls() {
+        macroquad::rand::srand(5);
+        let mut g = Game::new(tunes(), None, 1000.0, 0.0, 0);
+        g.metronom.offset = 100.0;
+        let (v, _) = g.visible(1000.0);
+        assert!(v.len() > 5);
+        for w in v.windows(2) {
+            assert!((w[1].x - w[0].x - SPACING * w[0].dur.beats()).abs() < 1e-3);
+        }
+        assert_eq!(g.notes.titles(0).len(), 1);
+        for i in 0..200 {
+            let (_, pos) = g.visible(1000.0);
+            g.tick(pos, 16.0 * i as f64);
+        }
+    }
+
+    #[test]
+    fn a_game_names_the_tunes_it_reached() {
+        macroquad::rand::srand(7);
+        let mut g = Game::new(tunes(), None, 1000.0, 0.0, 0);
+        g.metronom.offset = 100.0;
+        g.visible(1000.0);
+        assert_eq!(g.titles().len(), 1);
+        let mut random = Game::new(Settings::default(), None, 1000.0, 0.0, 0);
+        random.metronom.offset = 100.0;
+        random.visible(1000.0);
+        assert!(random.titles().is_empty());
+    }
+
+    #[test]
+    fn melody_without_a_fit_is_random() {
+        let mut q = Notes::new(&Settings { low: 20, high: 21, ..tunes() });
+        assert!((0..50).all(|_| (20..=21).contains(&q.next())));
+        assert!(q.titles(10).is_empty());
+        assert!(!q.mid_tune());
+    }
+
+    #[test]
+    fn melody_distinguishes_games() {
+        assert!(!Settings::default().melody);
+        assert!(!Settings::default().same_game(&Settings { melody: true, ..Settings::default() }));
+    }
+
     #[test]
     fn same_game_rules() {
         let s = Settings::default();
@@ -543,8 +658,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped() {
-        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5, half: 200, eighth: 9 };
-        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144, half: 100, eighth: 0 });
+        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5, half: 200, eighth: 9, melody: false };
+        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144, half: 100, eighth: 0, melody: false });
         assert_eq!(Settings { duration_ms: 104_000, max_speed: 250, ..Settings::default() }.clamped().duration_ms, 90_000);
     }
 

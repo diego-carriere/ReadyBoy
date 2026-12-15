@@ -1,0 +1,449 @@
+# Frère Jacques
+C4 D4 E4 C4 | C4 D4 E4 C4
+
+# Frère Jacques
+E4 F4 G4h | E4 F4 G4h
+
+# Frère Jacques
+G4e A4e G4e F4e E4 C4 | G4e A4e G4e F4e E4 C4
+
+# Frère Jacques
+G4 G4 E4 C4 | G4 G4 E4 C4
+
+# Frère Jacques
+C4 G3 C4h | C4 G3 C4h
+
+# Frère Jacques
+C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4h | E4 F4 G4h
+
+# Frère Jacques
+E4 F4 G4h | E4 F4 G4h | G4e A4e G4e F4e E4 C4 | G4e A4e G4e F4e E4 C4
+
+# Frère Jacques
+E4 F4 G4h | E4 F4 G4h | G4 G4 E4 C4 | G4 G4 E4 C4
+
+# Frère Jacques
+G4e A4e G4e F4e E4 C4 | G4e A4e G4e F4e E4 C4 | C4 G3 C4h | C4 G3 C4h
+
+# Frère Jacques
+G4 G4 E4 C4 | G4 G4 E4 C4 | C4 G3 C4h | C4 G3 C4h
+
+# Frère Jacques
+C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4h | E4 F4 G4h | G4e A4e G4e F4e E4 C4 | G4e A4e G4e F4e E4 C4 | C4 G3 C4h | C4 G3 C4h
+
+# Frère Jacques
+C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4h | E4 F4 G4h | G4 G4 E4 C4 | G4 G4 E4 C4 | C4 G3 C4h | C4 G3 C4h
+
+# Au clair de la lune
+C4 C4 C4 D4 | E4h D4h | C4 E4 D4 D4 | C4h C4h
+
+# Au clair de la lune
+C4 C4 C4 D4 | E4h D4h | C4 E4 D4 D4 | C4h C4h | C4 C4 C4 D4 | E4h D4h | C4 E4 D4 D4 | C4h C4h
+
+# Twinkle, Twinkle, Little Star
+C4 C4 G4 G4 | A4 A4 G4h
+
+# Twinkle, Twinkle, Little Star
+F4 F4 E4 E4 | D4 D4 C4h
+
+# Twinkle, Twinkle, Little Star
+G4 G4 F4 F4 | E4 E4 D4h
+
+# Twinkle, Twinkle, Little Star
+C4 C4 G4 G4 | A4 A4 G4h | F4 F4 E4 E4 | D4 D4 C4h
+
+# Twinkle, Twinkle, Little Star
+F4 F4 E4 E4 | D4 D4 C4h | G4 G4 F4 F4 | E4 E4 D4h
+
+# Twinkle, Twinkle, Little Star
+G4 G4 F4 F4 | E4 E4 D4h | G4 G4 F4 F4 | E4 E4 D4h
+
+# Twinkle, Twinkle, Little Star
+G4 G4 F4 F4 | E4 E4 D4h | C4 C4 G4 G4 | A4 A4 G4h
+
+# Twinkle, Twinkle, Little Star
+C4 C4 G4 G4 | A4 A4 G4h | F4 F4 E4 E4 | D4 D4 C4h | G4 G4 F4 F4 | E4 E4 D4h | G4 G4 F4 F4 | E4 E4 D4h | C4 C4 G4 G4 | A4 A4 G4h | F4 F4 E4 E4 | D4 D4 C4h
+
+# Mary Had a Little Lamb
+E4 D4 C4 D4 | E4 E4 E4h
+
+# Mary Had a Little Lamb
+D4 D4 D4h | E4 G4 G4h
+
+# Mary Had a Little Lamb
+E4 D4 C4 D4 | E4 E4 E4 E4
+
+# Mary Had a Little Lamb
+D4 D4 E4 D4 | C4h C4h
+
+# Mary Had a Little Lamb
+E4 D4 C4 D4 | E4 E4 E4h | D4 D4 D4h | E4 G4 G4h
+
+# Mary Had a Little Lamb
+D4 D4 D4h | E4 G4 G4h | E4 D4 C4 D4 | E4 E4 E4 E4
+
+# Mary Had a Little Lamb
+E4 D4 C4 D4 | E4 E4 E4 E4 | D4 D4 E4 D4 | C4h C4h
+
+# Mary Had a Little Lamb
+E4 D4 C4 D4 | E4 E4 E4h | D4 D4 D4h | E4 G4 G4h | E4 D4 C4 D4 | E4 E4 E4 E4 | D4 D4 E4 D4 | C4h C4h
+
+# Hot Cross Buns
+E4 D4 C4h | E4 D4 C4h
+
+# Hot Cross Buns
+C4e C4e C4e C4e D4e D4e D4e D4e | E4 D4 C4h
+
+# Hot Cross Buns
+C4 C4 D4 D4 | E4 D4 C4h
+
+# Hot Cross Buns
+E4 D4 C4h | E4 D4 C4h | C4e C4e C4e C4e D4e D4e D4e D4e | E4 D4 C4h
+
+# Hot Cross Buns
+E4 D4 C4h | E4 D4 C4h | C4 C4 D4 D4 | E4 D4 C4h
+
+# Hot Cross Buns
+C4 D4 E4 F4 | G4h G4h
+
+# Hot Cross Buns
+G4 F4 E4 D4 | C4h C4h
+
+# Hot Cross Buns
+C4 D4 E4 F4 | G4h G4h | G4 F4 E4 D4 | C4h C4h
+
+# London Bridge
+G4 A4 G4 F4 | E4 F4 G4h
+
+# London Bridge
+D4 E4 F4h | E4 F4 G4h
+
+# London Bridge
+G4 A4 G4 F4 | E4 F4 G4h | D4 G4 E4 C4
+
+# London Bridge
+G4 A4 G4 F4 | E4 F4 G4h | D4 E4 F4h | E4 F4 G4h
+
+# London Bridge
+D4 E4 F4h | E4 F4 G4h | G4 A4 G4 F4 | E4 F4 G4h | D4 G4 E4 C4
+
+# London Bridge
+G4 A4 G4 F4 | E4 F4 G4h | D4 E4 F4h | E4 F4 G4h | G4 A4 G4 F4 | E4 F4 G4h | D4 G4 E4 C4
+
+# Old MacDonald
+C4 C4 C4 G3 | A3 A3 G3h
+
+# Old MacDonald
+E4 E4 D4 D4 | C4h C4h
+
+# Old MacDonald
+G3 C4 C4 C4 | G3 A3 A3 G3
+
+# Old MacDonald
+C4 C4 C4 G3 | A3 A3 G3h | E4 E4 D4 D4 | C4h C4h
+
+# Old MacDonald
+E4 E4 D4 D4 | C4h C4h | G3 C4 C4 C4 | G3 A3 A3 G3
+
+# Old MacDonald
+G3 C4 C4 C4 | G3 A3 A3 G3 | E4 E4 D4 D4 | C4h C4h
+
+# Old MacDonald
+C4 C4 C4 G3 | A3 A3 G3h | E4 E4 D4 D4 | C4h C4h | G3 C4 C4 C4 | G3 A3 A3 G3 | E4 E4 D4 D4 | C4h C4h
+
+# Row, Row, Row Your Boat
+C4 C4 C4 D4 | E4 E4 D4 E4 | F4h G4h
+
+# Row, Row, Row Your Boat
+C5 C5 C5 G4 | G4 G4 E4 E4 | E4 C4 C4 C4
+
+# Row, Row, Row Your Boat
+G4 F4 E4 D4 | C4h C4h
+
+# Row, Row, Row Your Boat
+C4 C4 C4 D4 | E4 E4 D4 E4 | F4h G4h | C5 C5 C5 G4 | G4 G4 E4 E4 | E4 C4 C4 C4
+
+# Row, Row, Row Your Boat
+C5 C5 C5 G4 | G4 G4 E4 E4 | E4 C4 C4 C4 | G4 F4 E4 D4 | C4h C4h
+
+# Row, Row, Row Your Boat
+C4 C4 C4 D4 | E4 E4 D4 E4 | F4h G4h | C5 C5 C5 G4 | G4 G4 E4 E4 | E4 C4 C4 C4 | G4 F4 E4 D4 | C4h C4h
+
+# Lightly Row
+G4 E4 E4h | F4 D4 D4h
+
+# Lightly Row
+C4 D4 E4 F4 | G4 G4 G4h
+
+# Lightly Row
+G4 E4 E4h | F4 D4 D4h | C4 D4 E4 F4 | G4 G4 G4h
+
+# Happy Birthday
+C4 C4 D4 C4 | F4h E4h
+
+# Happy Birthday
+C4 C4 D4 C4 | G4h F4h
+
+# Happy Birthday
+C4 C4 C5 A4 | F4 E4 D4h
+
+# Happy Birthday
+B4 B4 A4 F4 | G4h F4h
+
+# Happy Birthday
+C4 C4 D4 C4 | F4h E4h | C4 C4 D4 C4 | G4h F4h
+
+# Happy Birthday
+C4 C4 D4 C4 | G4h F4h | C4 C4 C5 A4 | F4 E4 D4h
+
+# Happy Birthday
+C4 C4 C5 A4 | F4 E4 D4h | B4 B4 A4 F4 | G4h F4h
+
+# Happy Birthday
+C4 C4 D4 C4 | F4h E4h | C4 C4 D4 C4 | G4h F4h | C4 C4 C5 A4 | F4 E4 D4h | B4 B4 A4 F4 | G4h F4h
+
+# Jingle Bells
+G3 E4 D4 C4 | G3h G3h
+
+# Jingle Bells
+G3 G3 G3 E4 | D4 C4 A3h
+
+# Jingle Bells
+A3 F4 E4 D4 | B3h B3h
+
+# Jingle Bells
+G4 G4 F4 D4 | E4h E4h
+
+# Jingle Bells
+G3 E4 D4 C4 | G3h G3h | G3 G3 G3 E4 | D4 C4 A3h
+
+# Jingle Bells
+G3 G3 G3 E4 | D4 C4 A3h | A3 F4 E4 D4 | B3h B3h
+
+# Jingle Bells
+A3 F4 E4 D4 | B3h B3h | G4 G4 F4 D4 | E4h E4h
+
+# Jingle Bells
+G3 E4 D4 C4 | G3h G3h | G3 G3 G3 E4 | D4 C4 A3h | A3 F4 E4 D4 | B3h B3h | G4 G4 F4 D4 | E4h E4h
+
+# Jingle Bells
+A3 A3 F4 E4 | D4 G4 G4 G4
+
+# Jingle Bells
+G4 A4 G4 F4 | D4h C4h
+
+# Jingle Bells
+G3 G3 G3 E4 | D4 C4 A3h | A3 A3 F4 E4 | D4 G4 G4 G4
+
+# Jingle Bells
+A3 A3 F4 E4 | D4 G4 G4 G4 | G4 A4 G4 F4 | D4h C4h
+
+# Jingle Bells
+G3 E4 D4 C4 | G3h G3h | G3 G3 G3 E4 | D4 C4 A3h | A3 A3 F4 E4 | D4 G4 G4 G4 | G4 A4 G4 F4 | D4h C4h
+
+# Jingle Bells
+E4 E4 E4h | E4 E4 E4h | E4 G4 C4 D4 | E4h E4h
+
+# Jingle Bells
+F4 F4 F4 F4 | F4 E4 E4 E4 | E4 E4 D4 D4 | E4 D4 G4h
+
+# Jingle Bells
+E4 E4 E4h | E4 E4 E4h | E4 G4 C4 D4 | E4h E4h | F4 F4 F4 F4 | F4 E4 E4 E4 | E4 E4 D4 D4 | E4 D4 G4h
+
+# Jingle Bells
+F4 F4 F4 F4 | F4 E4 E4 E4 | E4 G4 G4 F4 | D4h C4h
+
+# Jingle Bells
+E4 E4 E4h | E4 E4 E4h | E4 G4 C4 D4 | E4h E4h | F4 F4 F4 F4 | F4 E4 E4 E4 | E4 G4 G4 F4 | D4h C4h
+
+# We Wish You a Merry Christmas
+C4 F4 F4 G4 | F4 E4 D4 D4
+
+# We Wish You a Merry Christmas
+D4 G4 G4 A4 | G4 F4 E4 C4
+
+# We Wish You a Merry Christmas
+C4 A4 A4 B4 | A4 G4 F4 D4
+
+# We Wish You a Merry Christmas
+C4 C4 D4 G4 | E4h F4h
+
+# We Wish You a Merry Christmas
+C4 F4 F4 G4 | F4 E4 D4 D4 | D4 G4 G4 A4 | G4 F4 E4 C4
+
+# We Wish You a Merry Christmas
+D4 G4 G4 A4 | G4 F4 E4 C4 | C4 A4 A4 B4 | A4 G4 F4 D4
+
+# We Wish You a Merry Christmas
+C4 A4 A4 B4 | A4 G4 F4 D4 | C4 C4 D4 G4 | E4h F4h
+
+# We Wish You a Merry Christmas
+C4 F4 F4 G4 | F4 E4 D4 D4 | D4 G4 G4 A4 | G4 F4 E4 C4 | C4 A4 A4 B4 | A4 G4 F4 D4 | C4 C4 D4 G4 | E4h F4h
+
+# Silent Night
+G4 A4 G4 E4 | G4 A4 G4 E4
+
+# Silent Night
+D5 D5 B4h | C5 C5 G4h
+
+# Silent Night
+A4 A4 C5 B4 | A4e G4e A4e G4e E4h
+
+# Silent Night
+A4 A4 C5 B4 | A4 A4 E4h
+
+# Silent Night
+D5 D5 F5 D5 | B4 C5 E5h
+
+# Silent Night
+C5 G4 E4 G4 | F4 D4 C4h
+
+# Silent Night
+G4 A4 G4 E4 | G4 A4 G4 E4 | D5 D5 B4h | C5 C5 G4h
+
+# Silent Night
+D5 D5 B4h | C5 C5 G4h | A4 A4 C5 B4 | A4e G4e A4e G4e E4h
+
+# Silent Night
+D5 D5 B4h | C5 C5 G4h | A4 A4 C5 B4 | A4 A4 E4h
+
+# Silent Night
+A4 A4 C5 B4 | A4e G4e A4e G4e E4h | A4 A4 C5 B4 | A4e G4e A4e G4e E4h
+
+# Silent Night
+A4 A4 C5 B4 | A4 A4 E4h | A4 A4 C5 B4 | A4 A4 E4h
+
+# Silent Night
+A4 A4 C5 B4 | A4e G4e A4e G4e E4h | D5 D5 F5 D5 | B4 C5 E5h
+
+# Silent Night
+A4 A4 C5 B4 | A4 A4 E4h | D5 D5 F5 D5 | B4 C5 E5h
+
+# Silent Night
+D5 D5 F5 D5 | B4 C5 E5h | C5 G4 E4 G4 | F4 D4 C4h
+
+# Silent Night
+G4 A4 G4 E4 | G4 A4 G4 E4 | D5 D5 B4h | C5 C5 G4h | A4 A4 C5 B4 | A4e G4e A4e G4e E4h | A4 A4 C5 B4 | A4e G4e A4e G4e E4h | D5 D5 F5 D5 | B4 C5 E5h | C5 G4 E4 G4 | F4 D4 C4h
+
+# Silent Night
+G4 A4 G4 E4 | G4 A4 G4 E4 | D5 D5 B4h | C5 C5 G4h | A4 A4 C5 B4 | A4 A4 E4h | A4 A4 C5 B4 | A4 A4 E4h | D5 D5 F5 D5 | B4 C5 E5h | C5 G4 E4 G4 | F4 D4 C4h
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4
+
+# Ode to Joy
+C4 C4 D4 E4 | E4 D4 D4h
+
+# Ode to Joy
+C4 C4 D4 E4 | D4 C4 C4h
+
+# Ode to Joy
+D4 D4 E4 C4 | D4 E4e F4e E4 C4
+
+# Ode to Joy
+D4 D4 E4 C4 | D4 E4 E4 C4
+
+# Ode to Joy
+D4 E4e F4e E4 D4 | C4 D4 G3h
+
+# Ode to Joy
+D4 E4 E4 D4 | C4 D4 G3h
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4 D4 D4h
+
+# Ode to Joy
+C4 C4 D4 E4 | E4 D4 D4h | E4 E4 F4 G4 | G4 F4 E4 D4
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h
+
+# Ode to Joy
+C4 C4 D4 E4 | D4 C4 C4h | D4 D4 E4 C4 | D4 E4e F4e E4 C4
+
+# Ode to Joy
+C4 C4 D4 E4 | D4 C4 C4h | D4 D4 E4 C4 | D4 E4 E4 C4
+
+# Ode to Joy
+D4 D4 E4 C4 | D4 E4e F4e E4 C4 | D4 E4e F4e E4 D4 | C4 D4 G3h
+
+# Ode to Joy
+D4 D4 E4 C4 | D4 E4 E4 C4 | D4 E4 E4 D4 | C4 D4 G3h
+
+# Ode to Joy
+D4 E4e F4e E4 D4 | C4 D4 G3h | E4 E4 F4 G4 | G4 F4 E4 D4
+
+# Ode to Joy
+D4 E4 E4 D4 | C4 D4 G3h | E4 E4 F4 G4 | G4 F4 E4 D4
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4 D4 D4h | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h | D4 D4 E4 C4 | D4 E4e F4e E4 C4 | D4 E4e F4e E4 D4 | C4 D4 G3h | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h
+
+# Ode to Joy
+E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4 D4 D4h | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h | D4 D4 E4 C4 | D4 E4 E4 C4 | D4 E4 E4 D4 | C4 D4 G3h | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4 C4 C4h
+
+# Three Blind Mice
+E4 D4 C4h | E4 D4 C4h
+
+# Three Blind Mice
+G4 F4 F4 E4 | G4 F4 F4 E4
+
+# Three Blind Mice
+E4 D4 C4h | E4 D4 C4h | G4 F4 F4 E4 | G4 F4 F4 E4
+
+# Itsy Bitsy Spider
+C4 C4 C4 D4 | E4 E4 E4 D4 | C4 D4 E4 C4
+
+# Itsy Bitsy Spider
+E4 E4 F4 G4 | G4 F4 E4 F4 | G4h E4h
+
+# Itsy Bitsy Spider
+C4 C4 C4 D4 | E4 E4 E4 D4 | C4 D4 E4 C4 | E4 E4 F4 G4 | G4 F4 E4 F4 | G4h E4h
+
+# Itsy Bitsy Spider
+A4 A4 A4 G4 | G4 F4 F4 F4 | G4h E4h
+
+# Itsy Bitsy Spider
+G3 C4 C4 C4 | D4 E4 E4 E4 | D4 C4 D4 E4 | C4h C4h
+
+# Itsy Bitsy Spider
+A4 A4 A4 G4 | G4 F4 F4 F4 | G4h E4h | G3 C4 C4 C4 | D4 E4 E4 E4 | D4 C4 D4 E4 | C4h C4h
+
+# The Muffin Man
+C4 F4 F4 G4 | A4 F4 F4h
+
+# The Muffin Man
+E4 D4 G4 G4 | F4 E4 C4 C4
+
+# The Muffin Man
+E4 G4 G4 C4 | C4h F4h
+
+# The Muffin Man
+C4 F4 F4 G4 | A4 F4 F4h | E4 D4 G4 G4 | F4 E4 C4 C4
+
+# The Muffin Man
+E4 D4 G4 G4 | F4 E4 C4 C4 | C4 F4 F4 G4 | A4 F4 F4h
+
+# The Muffin Man
+C4 F4 F4 G4 | A4 F4 F4h | E4 G4 G4 C4 | C4h F4h
+
+# The Muffin Man
+C4 F4 F4 G4 | A4 F4 F4h | E4 D4 G4 G4 | F4 E4 C4 C4 | C4 F4 F4 G4 | A4 F4 F4h | E4 G4 G4 C4 | C4h F4h
+
+# Humpty Dumpty
+E4 G4 F4 A4 | G4 A4 B4 C5
+
+# Humpty Dumpty
+E4 G4 F4 A4 | G4 F4 E4 D4
+
+# Humpty Dumpty
+E4 G4 F4 A4 | G4 A4 B4 C5 | E4 G4 F4 A4 | G4 F4 E4 D4
+
+# Humpty Dumpty
+E4 E4 G4 F4 | F4 A4 G4 A4 | B4h C5h
+
+# Humpty Dumpty
+E5 E5 C5 F5 | F5 E5 D5 C5 | B4h C5h
+
+# Humpty Dumpty
+E4 E4 G4 F4 | F4 A4 G4 A4 | B4h C5h | E5 E5 C5 F5 | F5 E5 D5 C5 | B4h C5h
