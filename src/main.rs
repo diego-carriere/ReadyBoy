@@ -400,6 +400,8 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
     let date = format!("{month} {} {}", r.day, r.time);
     let s = &r.settings;
     let level = r.preset.clone().unwrap_or_else(|| tr.custom.into());
+    // Tunes are named in the game column, so two otherwise identical games (the records are separate) can be told apart.
+    let level = if s.melody { format!("{} · {level}", tr.sources[1]) } else { level };
     let mark = if !r.finished { tr.abandoned } else if r.record { tr.record_mark } else { "" };
     if s.kind == PAGE {
         return [
@@ -619,7 +621,9 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
             continue;
         }
         text(&f.regular, &c[0], col_x(0) + pad / 2.0, mid, fs, TEXT_DIM);
-        text(&f.regular, &c[1], col_x(1), mid, fs, dim);
+        // The game column shrinks rather than run into the next one (a tune's page in a narrow window).
+        let room = list.w * (cols[2] - cols[1]) - 0.5 * fs;
+        text(&f.regular, &c[1], col_x(1), mid, fs * (room / text_width(&f.regular, &c[1], fs)).min(1.0), dim);
         text(&f.regular, &c[2], col_x(2), mid, fs, TEXT_DIM);
         text_right(&f.bold, &c[3], col_x(3) + 3.0 * fs, mid, fs, dim);
         let mx = list.x + list.w * 0.8;
@@ -1277,7 +1281,11 @@ mod tests {
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));
         // A melody page ends on a tune: its length is not the page's nominal count.
         let tunes = HistoryRow { settings: Settings { melody: true, ..page.settings }, ..page };
+        assert_eq!(history_columns(&i18n::EN, &tunes)[1], "Page · G and F clefs · Melodies · easy G+F");
         assert_eq!(history_columns(&i18n::EN, &HistoryRow { total: 131, ..tunes })[3], "71/131");
+        let stream = HistoryRow { total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings { melody: true, ..Settings::default() },
+                                  score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
+        assert_eq!(history_columns(&i18n::EN, &stream)[1], "G clef · Melodies · easy G");
     }
 
     #[test]

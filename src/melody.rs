@@ -37,7 +37,7 @@ fn note(tok: &str) -> Result<(u8, Dur), String> {
         Some('B') => 6,
         _ => return Err(format!("bad pitch '{tok}'")),
     };
-    let octave: i32 = chars.as_str().parse().map_err(|_| format!("bad pitch '{tok}'"))?;
+    let octave = i32::from(chars.as_str().parse::<u8>().map_err(|_| format!("bad pitch '{tok}'"))?);
     let n = 7 * octave + step - 12;
     u8::try_from(n).ok().filter(|&n| n <= 32).map(|n| (n, dur)).ok_or_else(|| format!("pitch '{tok}' is outside A1..E6"))
 }
@@ -65,7 +65,6 @@ fn notes(line: &str) -> Result<Vec<(u8, Dur)>, String> {
                 open = false;
                 Dur::Eighth { first: false }
             }
-            Dur::Eighth { .. } if ticks % 2 == 1 => return Err("a pair of eighths off the beat".into()),
             Dur::Eighth { .. } => {
                 open = true;
                 Dur::Eighth { first: true }
@@ -197,6 +196,12 @@ mod tests {
         let want = [(16, Dur::Quarter), (17, Dur::Quarter), (18, Dur::Quarter), (19, Dur::Quarter), (0, Dur::Quarter), (32, Dur::Quarter), (16, e1), (16, e2), (16, Dur::Quarter), (16, Dur::Half), (16, Dur::Half)];
         assert_eq!(v, [Version { title: "T".into(), notes: want.to_vec() }]);
         assert_eq!(parse("# A\nC4h C4h\n\n# B\nD4h D4h").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_absurd_octave_is_an_error() {
+        assert!(parse("# A\nC999999999 D4 E4 F4 | G4 A4 B4 C5").is_err());
+        assert!(parse("# A\nC-1 D4 E4 F4 | G4 A4 B4 C5").is_err());
     }
 
     #[test]

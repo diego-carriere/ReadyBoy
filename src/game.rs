@@ -243,10 +243,16 @@ impl Notes {
         !self.tune.is_empty()
     }
 
-    /// Titles of the tunes started by queue index `idx` (as `get`), in order.
+    /// Titles of the tunes started by queue index `idx` (as `get`; -1: none yet), in order, each once.
     pub fn titles(&self, idx: i32) -> Vec<&str> {
-        let reached = self.removed + usize::try_from(idx).unwrap_or(0);
-        self.starts.iter().filter(|(first, _)| *first <= reached).map(|(_, t)| t.as_str()).collect()
+        let Ok(reached) = usize::try_from(self.removed as i64 + i64::from(idx)) else { return Vec::new() };
+        let mut out: Vec<&str> = Vec::new();
+        for (_, t) in self.starts.iter().take_while(|(first, _)| *first <= reached) {
+            if !out.contains(&t.as_str()) {
+                out.push(t);
+            }
+        }
+        out
     }
 
     pub fn next(&mut self) -> u8 {
@@ -420,9 +426,10 @@ impl Game {
         self.key = Some(key);
     }
 
-    /// Titles of the tunes the game has reached (melody games), in order.
+    /// Titles of the tunes the game has played a note of (melody games), in order: the note waiting at the bar,
+    /// not yet answered or missed, does not count.
     pub fn titles(&self) -> Vec<&str> {
-        self.notes.titles(self.current)
+        self.notes.titles(self.current.max(0) - 1)
     }
 
     /// The note waiting for an answer.
@@ -588,11 +595,36 @@ mod tests {
         let mut g = Game::new(tunes(), None, 1000.0, 0.0, 0);
         g.metronom.offset = 100.0;
         g.visible(1000.0);
+        // A tune counts once one of its notes was dealt with: the note waiting at the bar does not.
+        g.current = 0;
+        assert!(g.titles().is_empty());
+        g.current = 1;
         assert_eq!(g.titles().len(), 1);
+        // The note that opens the next tune is still waiting: that tune is not named yet.
+        for _ in 0..80 {
+            g.notes.next();
+        }
+        let second = g.notes.starts[1].0 as i32;
+        g.current = second;
+        assert_eq!(g.titles().len(), 1);
+        g.current = second + 1;
+        assert_eq!(g.titles().len(), 2);
         let mut random = Game::new(Settings::default(), None, 1000.0, 0.0, 0);
         random.metronom.offset = 100.0;
         random.visible(1000.0);
         assert!(random.titles().is_empty());
+    }
+
+    #[test]
+    fn a_title_is_named_once() {
+        macroquad::rand::srand(5);
+        let mut q = Notes::new(&tunes());
+        (0..600).for_each(|_| {
+            q.next();
+        });
+        assert!(q.starts.len() > 18, "more tunes than titles, so some repeat");
+        let titles = q.titles(599);
+        assert_eq!(titles.iter().collect::<std::collections::HashSet<_>>().len(), titles.len());
     }
 
     #[test]
