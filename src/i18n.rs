@@ -20,6 +20,8 @@ pub struct Tr {
     pub duration_label: &'static str,
     pub speed_label: &'static str,
     pub speeds: [&'static str; 5],
+    /// Quarter, half and eighth notes: the three note value sliders.
+    pub note_values: [&'static str; 3],
     pub metronome_label: &'static str,
     pub off: &'static str,
     pub best_for_settings: &'static str,
@@ -93,6 +95,7 @@ pub static EN: Tr = Tr {
     duration_label: "Duration",
     speed_label: "Speed",
     speeds: ["very slow", "slow", "normal", "fast", "very fast"],
+    note_values: ["Quarter notes", "Half notes", "Eighth notes"],
     metronome_label: "Metronome",
     off: "off",
     best_for_settings: "Best for these settings",

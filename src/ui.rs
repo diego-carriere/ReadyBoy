@@ -413,6 +413,24 @@ pub fn slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, ends: (&st
     text_right(&f.regular, ends.1, r.right(), ey, small, TEXT_DIM);
 }
 
+/// A one-line slider: label, track, value. `r` is also its hit area, so several can be stacked without a gap.
+#[allow(clippy::too_many_arguments)]
+pub fn mini_slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, steps: usize, index: &mut usize, u: f32) {
+    let (fs, knob) = (15.0 * u, 7.0 * u);
+    let (lw, vw, cy) = (r.w * 0.42, r.w * 0.16, r.y + r.h / 2.0);
+    let track = Rect::new(r.x + lw + knob, cy - 2.0 * u, (r.w - lw - vw - 2.0 * knob - 8.0 * u).max(1.0), 4.0 * u);
+    if m.down && r.contains(m.press) {
+        *index = slider_pick(track, steps, m.pos.x);
+    }
+    let frac = if steps > 1 { (*index).min(steps - 1) as f32 / (steps - 1) as f32 } else { 0.0 };
+    let kx = track.x + track.w * frac;
+    text(&f.regular, label, r.x, cy, fs, TEXT);
+    draw_rectangle(track.x, track.y, track.w, track.h, BUTTON);
+    draw_rectangle(track.x, track.y, kx - track.x, track.h, ACCENT);
+    draw_circle(kx, cy, knob, TEXT);
+    text_right(&f.bold, value, r.right(), cy, fs, ACCENT);
+}
+
 /// `r` split into `n` equal cells side by side, each inset by `gap / 2` on both sides.
 pub fn cells(r: Rect, n: usize, gap: f32) -> impl Iterator<Item = Rect> {
     let w = r.w / n as f32;

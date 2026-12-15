@@ -246,7 +246,7 @@ pub struct Flow {
     pub slider_y: f32,
     /// The metronome, the best score and GO share one row.
     pub wide: bool,
-    /// Height the screen needs with the section open, the three sliders and the notes band at `BAND_MIN`.
+    /// Height the screen needs with the section open, the four slider cells and the notes band at `BAND_MIN`.
     pub min_h: f32,
     metro_open: f32,
 }
@@ -261,7 +261,7 @@ pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
     let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
     let cols = (((cw + COL_GAP) / (SLIDER_MIN + COL_GAP)).floor() as usize).clamp(1, 4);
-    let rows = 3_usize.div_ceil(cols) as f32;
+    let rows = 4_usize.div_ceil(cols) as f32;
     let wide = cw >= 960.0;
     // Under the band: a gap, the slider rows, then the metronome with GO beside it or under it, and the margin.
     let tail = 8.0 + 90.0 * rows + if wide { 4.0 + 62.0 } else { 78.0 + 62.0 } + 48.0;
@@ -694,6 +694,17 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             slider(f, m, cell(2), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
         }
         st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
+        // The note values share one cell: three linked sliders, each taking from or giving to the others.
+        let values = cell(if page { 1 } else { 3 });
+        for i in 0..3 {
+            let share = [st.settings.quarter(), st.settings.half, st.settings.eighth][i];
+            let row = Rect::new(values.x, values.y + values.h * i as f32 / 3.0, values.w, values.h / 3.0);
+            let mut idx = usize::from(share / 10);
+            mini_slider(f, m, row, tr.note_values[i], &format!("{share}%"), 11, &mut idx, u);
+            if idx != usize::from(share / 10) {
+                st.settings = st.settings.with_share(i, idx as u8 * 10);
+            }
+        }
     }
 
     // The settings and the presets may have changed above: the active preset is read again.
@@ -864,6 +875,14 @@ mod tests {
         }
         assert_eq!(flow(1232.0, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
         assert_eq!(flow(1232.0, 720.0, BLOCK_H).min_h, 720.0);
+    }
+
+    #[test]
+    fn the_note_values_cell_adds_a_row_when_there_are_fewer_than_four_columns() {
+        let fl = flow(1000.0, 0.0, BLOCK_H);
+        assert_eq!(fl.cols, 3);
+        assert_eq!(fl.go_row(true).0, fl.slider_y + 180.0);
+        assert_eq!(flow(560.0, 2000.0, BLOCK_H).go_row(true).0, flow(560.0, 2000.0, BLOCK_H).slider_y + 360.0);
     }
 
     #[test]
