@@ -359,6 +359,12 @@ impl Game {
     pub fn elapsed_ms(&self) -> f64 {
         self.metronom.time - self.start_ms
     }
+
+    /// Time really played: `elapsed_ms` without the penalty each wrong answer adds to its clock.
+    pub fn played_ms(&self) -> f64 {
+        let wrong = self.answers.iter().filter(|a| !a.correct && a.key.is_some()).count();
+        (self.elapsed_ms() - wrong as f64 * PENALTY_MS).clamp(0.0, self.settings.duration_ms as f64)
+    }
 }
 
 #[cfg(test)]
@@ -485,6 +491,24 @@ mod tests {
             }
         }
         assert!(end.is_some_and(|e| (30_000.0..=30_016.0).contains(&e)));
+    }
+
+    #[test]
+    fn played_ms_leaves_the_penalties_out() {
+        let mut g = Game::new(Settings::default(), None, 1000.0, 0.0, 0);
+        let mut t = 0.0;
+        while t < 10_000.0 || g.current_note().is_none() {
+            t += 16.0;
+            let (_, pos) = g.visible(1000.0);
+            g.tick(pos, t);
+            assert!(t < 60_000.0, "no current note");
+        }
+        assert_eq!(g.played_ms(), g.elapsed_ms());
+        let before = g.elapsed_ms();
+        g.press((note_name(g.current_note().unwrap()) + 1) % 7);
+        assert!(g.apply_key().is_some_and(|(right, _)| !right));
+        assert_eq!(g.elapsed_ms(), before + PENALTY_MS);
+        assert_eq!(g.played_ms(), before);
     }
 
     #[test]

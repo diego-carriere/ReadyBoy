@@ -250,6 +250,65 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
     }
 }
 
+/// The second line of a chart (the first is `ACCENT`), and the bars of a time histogram.
+pub const SERIES_MEAN: Color = rgb(0x5b, 0xa4, 0xf0);
+pub const SERIES_TIME: Color = rgb(0x4f, 0xc3, 0xa1);
+
+/// Where the rows of a drop-down list go: under `button`, `button.w` wide, in one column; when the column would
+/// pass `bounds.bottom()`, in several side by side, shifted left to stay inside `bounds`.
+pub fn dropdown_rects(button: Rect, n: usize, row_h: f32, bounds: Rect) -> Vec<Rect> {
+    let room = ((bounds.bottom() - button.bottom()) / row_h).floor().max(1.0) as usize;
+    let rows = room.min(n).max(1);
+    let cols = n.div_ceil(rows).max(1);
+    let x0 = button.x.min(bounds.right() - cols as f32 * button.w).max(bounds.x);
+    (0..n).map(|i| Rect::new(x0 + (i / rows) as f32 * button.w, button.bottom() + (i % rows) as f32 * row_h, button.w, row_h)).collect()
+}
+
+/// A button showing the chosen item and a small down arrow; true when clicked.
+pub fn dropdown_button(f: &Fonts, m: Mouse, r: Rect, label: &str, u: f32) -> bool {
+    let clicked = draw_button(f, m, r, label, 18.0 * u, false);
+    let (cx, cy) = (r.right() - 16.0 * u, r.y + r.h / 2.0);
+    draw_triangle(vec2(cx - 5.0 * u, cy - 3.0 * u), vec2(cx + 5.0 * u, cy - 3.0 * u), vec2(cx, cy + 4.0 * u), TEXT_DIM);
+    clicked
+}
+
+pub enum Choice {
+    Pick(usize),
+    Close,
+}
+
+/// The open list of a drop-down: a click on an item picks it; Escape or a click anywhere else (the button
+/// included) closes it. Call it only when the list was open at the start of the frame, so the click that opened
+/// it does not close it.
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected: usize, bounds: Rect, escape: bool, u: f32) -> Option<Choice> {
+    let rects = dropdown_rects(button, items.len(), 36.0 * u, bounds);
+    let mut result = None;
+    for (i, (r, label)) in rects.iter().zip(items).enumerate() {
+        let on = i == selected;
+        draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, BG);
+        centered(&f.bold, label, *r, 16.0 * u, if on { BG } else { TEXT });
+        if m.clicked(*r) {
+            result = Some(Choice::Pick(i));
+        }
+    }
+    if result.is_none() && (escape || (m.released && !rects.iter().any(|r| r.contains(m.pos)))) {
+        result = Some(Choice::Close);
+    }
+    result
+}
+
+/// A square button with a triangle pointing left or right; dim and inert when not `enabled`.
+pub fn arrow_button(m: Mouse, r: Rect, left: bool, enabled: bool, u: f32) -> bool {
+    let hover = enabled && r.contains(m.pos);
+    draw_rectangle(r.x, r.y, r.w, r.h, if hover && m.down { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON });
+    let (cx, cy, k) = (r.x + r.w / 2.0, r.y + r.h / 2.0, 7.0 * u * if left { -1.0 } else { 1.0 });
+    let color = if enabled { TEXT } else { Color::new(TEXT_DIM.r, TEXT_DIM.g, TEXT_DIM.b, 0.35) };
+    draw_triangle(vec2(cx + k, cy), vec2(cx - k, cy - 8.0 * u), vec2(cx - k, cy + 8.0 * u), color);
+    enabled && m.clicked(r)
+}
+
 /// `Some(true)` on OK, `Some(false)` on cancel: the Cancel button, Escape (Android's back key) or, when
 /// `outside_cancels`, a click outside the dialog.
 pub fn dialog_result(m: Mouse, ok: Rect, cancel: Option<Rect>, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
@@ -334,6 +393,25 @@ mod tests {
         let on_cancel = Mouse { pos: vec2(210.0, 180.0), press: vec2(210.0, 180.0), ..outside };
         assert_eq!(dialog_result(on_cancel, ok, Some(cancel), frame, false, false), Some(false));
         assert_eq!(dialog_result(on_cancel, ok, None, frame, false, false), None);
+    }
+
+    #[test]
+    fn dropdown_lists_stay_inside_their_bounds() {
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let button = Rect::new(24.0, 100.0, 200.0, 40.0);
+        let one = dropdown_rects(button, 9, 36.0, bounds);
+        assert_eq!(one.len(), 9);
+        assert!(one.iter().all(|r| r.x == button.x && r.y >= button.bottom() && r.bottom() <= bounds.bottom()));
+        let tall = Rect::new(0.0, 0.0, 800.0, 340.0);
+        let many = dropdown_rects(button, 16, 36.0, tall);
+        assert_eq!(many.len(), 16);
+        assert!(many.iter().any(|r| r.x > button.x));
+        for (i, a) in many.iter().enumerate() {
+            assert!(a.x >= tall.x && a.right() <= tall.right() && a.bottom() <= tall.bottom());
+            assert!(many[i + 1..].iter().all(|b| a.intersect(*b).is_none_or(|o| o.w * o.h < 0.01)));
+        }
+        let edge = dropdown_rects(Rect::new(700.0, 0.0, 200.0, 40.0), 20, 36.0, Rect::new(0.0, 0.0, 800.0, 300.0));
+        assert!(edge.iter().all(|r| r.right() <= 800.0 + 0.01));
     }
 
     #[test]

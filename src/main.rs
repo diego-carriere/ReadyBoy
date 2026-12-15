@@ -1,9 +1,11 @@
 mod game;
 mod page;
 mod i18n;
+mod charts;
 mod db;
 mod record;
 mod staff;
+mod stats;
 mod start;
 mod ui;
 mod midi;
@@ -21,7 +23,9 @@ use db::{Best, Db, GameRecord, HistoryRow};
 use game::{Answer, Game, PAGE, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
 use page::PageGame;
+use charts::{chart_rects, controls_layout, draw_bars, draw_lines, time_unit};
 use staff::{draw_page, draw_zone};
+use stats::{Metric, Progress, bucket_label, range_label, series, time_played};
 use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
 use midi::Midi;
@@ -218,13 +222,15 @@ enum Screen {
 #[derive(Clone, Copy)]
 enum StatsTab {
     History,
+    Progress,
 }
-const STATS_TABS: [StatsTab; 1] = [StatsTab::History];
+const STATS_TABS: [StatsTab; 2] = [StatsTab::History, StatsTab::Progress];
 
 struct Stats {
     /// Index in `STATS_TABS`.
     tab: usize,
     history: History,
+    progress: Progress,
 }
 
 struct History {
@@ -272,7 +278,7 @@ fn mouse_enabled(stopped: bool, elapsed_ms: f64) -> bool {
 }
 
 fn record(db: &Db, g: &Game, preset_id: Option<i64>, finished: bool) {
-    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms: None, preset_id });
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms: (!finished).then(|| g.played_ms() as i64), preset_id });
 }
 
 fn record_page(db: &Db, g: &PageGame, preset_id: Option<i64>, finished: bool, now_ms: f64) {
@@ -364,8 +370,13 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     let bar = Rect::new(pad, head_h + pad, w - 2.0 * pad, 40.0 * u);
     let top = if STATS_TABS.len() > 1 { bar.bottom() + pad } else { head_h + pad };
     let area = Rect::new(pad, top, w - 2.0 * pad, (h - top - pad).max(0.0));
-    match STATS_TABS[st.tab.min(STATS_TABS.len() - 1)] {
+    let tab = STATS_TABS[st.tab.min(STATS_TABS.len() - 1)];
+    // Decided once, at the start of the frame: the click or Escape that closes the list does nothing else.
+    let menu_open = matches!(tab, StatsTab::Progress) && st.progress.menu;
+    let m = if menu_open { Mouse::NONE } else { Mouse::now() };
+    match tab {
         StatsTab::History => history_tab(a, tr, &mut st.history, area),
+        StatsTab::Progress => progress_tab(a, tr, &mut st.progress, area, m),
     }
     // Tabs are not clipped: cover what spills over the header and the bottom margin.
     draw_rectangle(0.0, 0.0, w, area.y, BG);
@@ -373,13 +384,81 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     text(&f.bold, tr.stats, pad, head_h / 2.0 + pad / 2.0, 32.0 * u, TEXT);
     if STATS_TABS.len() > 1 {
         let names: Vec<(&str, &str)> = tr.stats_tabs.iter().map(|n| ("", *n)).collect();
-        segmented(f, Mouse::now(), bar, &names, &mut st.tab, u);
+        segmented(f, m, bar, &names, &mut st.tab, u);
     }
     let back = Rect::new(w - pad - 140.0 * u, pad / 2.0 + 4.0 * u, 140.0 * u, head_h - 8.0 * u);
-    if button_hint(f, Mouse::now(), back, tr.home, tr.esc, 18.0 * u, false) || is_key_pressed(KeyCode::Escape) {
+    if button_hint(f, m, back, tr.home, tr.esc, 18.0 * u, false) || (is_key_pressed(KeyCode::Escape) && !menu_open) {
         return Some(Screen::Start);
     }
+    if menu_open {
+        progress_list(a, &mut st.progress, area);
+    }
     None
+}
+
+/// The Progress tab: controls, then the score chart(s) of the chosen preset and the time played by every game.
+fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
+    let (u, f) = (unit(screen_width(), screen_height(), STATS_MIN_W), &a.fonts);
+    if p.data.is_none() {
+        return centered(&f.regular, tr.progress_unavailable, area, 22.0 * u, TEXT_DIM);
+    }
+    let c = controls_layout(area, u);
+    let name = p.preset().map_or(tr.no_preset.to_string(), |x| x.name.clone());
+    if dropdown_button(f, m, c.menu, &name, u) && !p.presets.is_empty() {
+        p.menu = true;
+    }
+    let names: Vec<(&str, &str)> = tr.periods.iter().map(|n| ("", *n)).collect();
+    let mut period = p.period;
+    segmented(f, m, c.period, &names, &mut period, u);
+    p.set_period(period);
+    if let Some(w) = p.window() {
+        if arrow_button(m, c.prev, true, w.older, u) {
+            p.go(true, &w);
+        }
+        if arrow_button(m, c.next, false, w.newer, u) {
+            p.go(false, &w);
+        }
+    }
+    let (Some(w), Some(data)) = (p.window(), p.data.as_ref()) else { return };
+    centered(&f.bold, &range_label(&w, &tr.months), c.range, 16.0 * u, TEXT);
+    let x_labels: Vec<String> = (0..w.buckets.len()).map(|i| bucket_label(&w, i, &tr.months)).collect();
+    let preset = p.preset();
+    let page = preset.is_some_and(|x| x.settings.kind == PAGE);
+    let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (area.bottom() - c.bottom - 16.0 * u).max(0.0));
+    let rects = chart_rects(below, if page { 3 } else { 2 }, u);
+    let mean = |a| [(a, ACCENT), (tr.legend_mean, SERIES_MEAN)];
+    match preset {
+        None => {
+            draw_rectangle(rects[0].x, rects[0].y, rects[0].w, rects[0].h, SURFACE);
+            centered(&f.regular, tr.no_preset, rects[0], 18.0 * u, TEXT_DIM);
+        }
+        Some(x) => {
+            let title = if page { tr.right_answers } else { tr.score_title };
+            let s = series(&data.games, x.id, &w, Metric::Score);
+            draw_lines(f, rects[0], title, mean(tr.legend_max), &s, &x_labels, 1.0, &|v| format!("{v}"), tr.no_games, u);
+            if page {
+                let s = series(&data.games, x.id, &w, Metric::Time);
+                draw_lines(f, rects[1], tr.time_title, mean(tr.legend_best), &s, &x_labels, 1000.0, &|v| chrono_label(v * 1000.0), tr.no_games, u);
+            }
+        }
+    }
+    let played: Vec<f64> = time_played(&data.games, &w).into_iter().map(|ms| ms as f64).collect();
+    let unit_ms = time_unit(played.iter().copied().fold(0.0, f64::max));
+    let label = |v: f64| if unit_ms < 3_600_000.0 { format!("{v} min") } else { format!("{v} h") };
+    draw_bars(f, rects[rects.len() - 1], tr.time_played, &played, &x_labels, unit_ms, &label, tr.no_games, u);
+}
+
+/// The open preset list, drawn last so it covers the charts.
+fn progress_list(a: &Assets, p: &mut Progress, area: Rect) {
+    let u = unit(screen_width(), screen_height(), STATS_MIN_W);
+    let names: Vec<&str> = p.presets.iter().map(|x| x.name.as_str()).collect();
+    let bounds = Rect::new(0.0, 0.0, screen_width(), screen_height());
+    let button = controls_layout(area, u).menu;
+    match dropdown_list(&a.fonts, Mouse::now(), button, &names, p.selected, bounds, is_key_pressed(KeyCode::Escape), u) {
+        Some(Choice::Pick(i)) => (p.selected, p.menu) = (i, false),
+        Some(Choice::Close) => p.menu = false,
+        None => {}
+    }
 }
 
 /// The games, newest first, scrolled with the wheel.

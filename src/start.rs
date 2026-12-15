@@ -7,6 +7,7 @@ use crate::db::{Best, Db, HISTORY_LIMIT, MAX_PRESETS, Preset};
 use crate::game::{CLEF_SPAN, PAGE, SPEEDS, Settings};
 use crate::i18n::Tr;
 use crate::staff::{ambitus_head, draw_ambitus, note_at_px};
+use crate::stats::Progress;
 use crate::ui::*;
 use crate::voice::VoiceState;
 use crate::{History, Screen, Stats, best_label, duration_label, history_columns, start_game};
@@ -435,7 +436,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         if link(f, m, r, label, 18.0 * u) {
             if stats {
                 let rows = db.history(HISTORY_LIMIT).map(|rows| rows.into_iter().map(|r| (history_columns(tr, &r), r)).collect());
-                next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0 } }));
+                next = Some(Screen::Stats(Stats { tab: 0, history: History { rows, scroll: 0.0 }, progress: Progress::new(db.stats_data(), db.presets(), st.selected) }));
             } else {
                 let flags = [db.flag("mute"), db.flag("mute_duck"), db.flag_or("voice", true), db.flag_or("midi", true), db.flag_or("midi_octave", true)];
                 st.sound = Some((flags, VOLUMES.map(|k| (crate::volume(db, k) * 10.0).round() as usize)));

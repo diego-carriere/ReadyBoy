@@ -12,6 +12,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::game::{Answer, Settings};
+use crate::stats::{StatsData, StatsGame};
 
 pub const HISTORY_LIMIT: usize = 500;
 pub const MAX_PRESETS: usize = 16;
@@ -383,6 +384,35 @@ impl Db {
         logged(read())
     }
 
+    /// Every game as the Progress tab needs it, oldest first, with today's day number: days are SQLite's local
+    /// days since 1970-01-01. `None` when the database is unavailable.
+    pub fn stats_data(&self) -> Option<StatsData> {
+        let q = "SELECT CAST(strftime('%s', date(started_at, 'unixepoch', 'localtime')) AS INTEGER) / 86400,
+                    preset_id, kind, score, finished, elapsed_ms, duration_ms
+                 FROM games WHERE date(started_at, 'unixepoch', 'localtime') IS NOT NULL ORDER BY started_at, id";
+        let conn = self.conn.as_ref()?;
+        let read = || -> rusqlite::Result<StatsData> {
+            let today = conn.query_row("SELECT CAST(strftime('%s', date('now', 'localtime')) AS INTEGER) / 86400", [], |r| r.get(0))?;
+            let games = conn
+                .prepare(q)?
+                .query_map([], |r| {
+                    let int = |i| r.get::<_, Value>(i).map(int);
+                    Ok(StatsGame {
+                        day: int(0)?.unwrap_or(0),
+                        preset: int(1)?,
+                        kind: narrow(int(2)?, 0, 255, 0),
+                        score: narrow(int(3)?, i64::from(i32::MIN), i64::from(i32::MAX), 0),
+                        finished: int(4)? == Some(1),
+                        elapsed_ms: int(5)?,
+                        duration_ms: int(6)?.unwrap_or(0),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(StatsData { today, games })
+        };
+        logged(read())
+    }
+
     /// In creation order.
     pub fn presets(&self) -> Vec<Preset> {
         self.presets.borrow().clone()
@@ -562,6 +592,32 @@ mod tests {
         assert_eq!((answers(mine), answers(other)), (0, 1));
         assert_eq!(db.preset_games(2), Some(1));
         assert_eq!(db.presets()[0].settings, new);
+    }
+
+    #[test]
+    fn stats_data_lists_every_game_by_local_day() {
+        let db = memory();
+        let s = Settings::default();
+        let noon = 86_400 * 10 + 43_200; // the same local day in any time zone within ±11 h
+        db.save_game(&played(noon, s, 40, Some(1)));
+        db.save_game(&rec(noon + 60, s, 7, true));
+        db.save_game(&GameRecord { elapsed_ms: Some(30_000), preset_id: Some(2), ..rec(noon + 120, s, 3, false) });
+        let d = db.stats_data().unwrap();
+        assert!(d.today > 20_000);
+        let g = |preset, score, finished, elapsed_ms| StatsGame { day: 10, preset, kind: 0, score, finished, elapsed_ms, duration_ms: 120_000 };
+        assert_eq!(d.games, [g(Some(1), 40, true, None), g(None, 7, true, None), g(Some(2), 3, false, Some(30_000))]);
+        assert!(Db::disabled().stats_data().is_none());
+    }
+
+    #[test]
+    fn played_time_of_an_abandoned_game_changes_no_record() {
+        let db = memory();
+        let s = Settings::default();
+        db.save_game(&played(1, s, 30, Some(1)));
+        db.save_game(&GameRecord { elapsed_ms: Some(30_000), ..rec(2, s, 99, false) });
+        assert_eq!(db.best(&s, Some(1)), Some((30, None)));
+        assert_eq!(db.best(&s, None), None);
+        assert!(db.history(10).unwrap().iter().filter(|r| r.record).count() == 1);
     }
 
     #[test]
