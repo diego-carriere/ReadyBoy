@@ -56,16 +56,14 @@ pub struct Start {
     long: LongPress,
     /// The soft keyboard was asked to show (it follows the name field).
     keyboard: bool,
-    /// The first preset the carousel shows, the preset it last scrolled to show, and a swipe under way: (x where
-    /// it began, `first` then, moved past the slop).
-    first: usize,
+    /// Where the preset list is, and the preset it last scrolled to show.
+    car: Carousel,
     shown: Option<i64>,
-    swipe: Option<(f32, usize, bool)>,
 }
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, first: 0, shown: None, swipe: None }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, car: Carousel::default(), shown: None }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -157,10 +155,6 @@ pub fn duration_index(ms: i32) -> usize {
 
 /// Longest preset name, in characters.
 pub const NAME_MAX: usize = 12;
-/// Preset blocks the carousel shows, at most: a block is at least `BLOCK_MIN` units wide, and the arrows `ARROW_W`.
-const PER_LINE_MAX: usize = 8;
-const BLOCK_MIN: f32 = 145.0;
-const ARROW_W: f32 = 40.0;
 /// Narrowest slider column, in units, and the gap between columns.
 const SLIDER_MIN: f32 = 284.0;
 const COL_GAP: f32 = 32.0;
@@ -214,13 +208,124 @@ fn block_h(u: f32) -> f32 {
     BLOCK_H.max(2.0 * crate::ui::touch_min() / u.max(1e-3))
 }
 
-/// The first preset the carousel shows: `first` kept so `k` blocks stay filled, and `selected` brought into view.
-pub fn carousel_first(first: usize, len: usize, k: usize, selected: Option<usize>) -> usize {
-    let mut f = first.min(len.saturating_sub(k));
-    if let Some(i) = selected {
-        f = if i < f { i } else if i >= f + k { i + 1 - k } else { f };
+/// How fast a flick loses speed (per second), how fast a glide closes in on its target, the slowest flick (px/s)
+/// that still coasts and the fastest.
+const COAST_FRICTION: f32 = 4.0;
+const GLIDE_RATE: f32 = 14.0;
+const COAST_MIN: f32 = 40.0;
+const COAST_MAX: f32 = 5000.0;
+
+/// The preset list's position. `x` is how far, in pixels, the list is scrolled: the content's x at the view's left
+/// edge. The blocks (`(left, right)` in content pixels, as many as there are presets) are as wide as their text, so
+/// the geometry comes with each call. A drag moves it with the pointer and a release coasts; arrows, the wheel and a
+/// new selection glide to a target. Where it stops it stays: nothing centres a block.
+#[derive(Default)]
+pub struct Carousel {
+    pub x: f32,
+    /// Pixels per second, after a drag.
+    vel: f32,
+    target: Option<f32>,
+    /// A gesture under way: pointer x and `x` where it began, and whether it is a drag (moved past the slop, or caught
+    /// a list that was moving: then it must not click a block).
+    grab: Option<(f32, f32, bool)>,
+    wheel: f32,
+    /// `update` has run once: the first selection to show jumps instead of gliding.
+    placed: bool,
+}
+
+/// The furthest `Carousel::x` can go for blocks in a view `view` wide: the last block at the right edge (blocks that
+/// all fit: no move, the first block on the left).
+pub fn carousel_max(blocks: &[(f32, f32)], view: f32) -> f32 {
+    (blocks.last().map_or(0.0, |b| b.1) - view).max(0.0)
+}
+
+impl Carousel {
+    fn moving(&self) -> bool {
+        self.vel != 0.0 || self.target.is_some()
     }
-    f.min(len.saturating_sub(k))
+
+    /// The list can still go to the left (or the right).
+    pub fn can_go(&self, left: bool, max: f32) -> bool {
+        if left { self.x > 0.5 } else { self.x < max - 0.5 }
+    }
+
+    /// Glides so that the block next to the one at the centre, on the left or on the right, is the one at the centre
+    /// (as far as the ends allow), from where it is going.
+    pub fn step(&mut self, left: bool, blocks: &[(f32, f32)], view: f32) {
+        let centre = self.target.unwrap_or(self.x) + view / 2.0;
+        let mid = |b: &(f32, f32)| (b.0 + b.1) / 2.0;
+        let next = if left { blocks.iter().rev().find(|b| mid(b) < centre - 1.0) } else { blocks.iter().find(|b| mid(b) > centre + 1.0) };
+        if let Some(b) = next {
+            self.target = Some((mid(b) - view / 2.0).clamp(0.0, carousel_max(blocks, view)));
+            self.vel = 0.0;
+        }
+    }
+
+    /// Wheel (or touch pad) movement, positive towards the left: one block per unit, one at most per call.
+    pub fn wheel(&mut self, v: f32, blocks: &[(f32, f32)], view: f32) {
+        self.wheel += v;
+        if self.wheel.abs() >= 1.0 {
+            self.step(self.wheel > 0.0, blocks, view);
+            self.wheel = 0.0;
+        }
+    }
+
+    /// Brings block `i` fully into view, gliding (or jumping): nothing moves when it already is.
+    pub fn show(&mut self, i: usize, blocks: &[(f32, f32)], view: f32, jump: bool) {
+        let (Some(&(l, r)), at) = (blocks.get(i), self.target.unwrap_or(self.x)) else { return };
+        let t = if l < at { l } else if r > at + view { r - view } else { return };
+        let t = t.clamp(0.0, carousel_max(blocks, view));
+        if jump {
+            (self.x, self.target, self.vel) = (t, None, 0.0);
+        } else {
+            (self.target, self.vel) = (Some(t), 0.0);
+        }
+    }
+
+    /// One frame of pointer input. `over`: a press that began now began on the list. True while the gesture is a drag:
+    /// the blocks must see no mouse, its release included.
+    pub fn pointer(&mut self, m: Mouse, over: bool, slop: f32, dt: f32, max: f32) -> bool {
+        if m.pressed && over {
+            self.grab = Some((m.pos.x, self.x, self.moving()));
+            (self.vel, self.target) = (0.0, None);
+        }
+        let Some((p0, x0, mut moved)) = self.grab else { return false };
+        moved |= m.down && (m.pos.x - p0).abs() > slop;
+        if moved && m.down {
+            let x = (x0 - (m.pos.x - p0)).clamp(0.0, max);
+            // Smoothed, so a pause before the release does not keep the speed of the swipe that came first.
+            self.vel = (0.5 * self.vel + 0.5 * (x - self.x) / dt.max(1e-3)).clamp(-COAST_MAX, COAST_MAX);
+            self.x = x;
+        }
+        self.grab = m.down.then_some((p0, x0, moved));
+        if !m.down && !moved {
+            self.vel = 0.0;
+        }
+        moved
+    }
+
+    /// Moves by `dt` seconds (no gesture under way): a glide or a coast.
+    pub fn update(&mut self, dt: f32, blocks: &[(f32, f32)], view: f32) {
+        let max = carousel_max(blocks, view);
+        self.x = self.x.clamp(0.0, max);
+        self.placed = true;
+        if self.grab.is_some() {
+            return;
+        }
+        if let Some(t) = self.target {
+            let t = t.clamp(0.0, max);
+            self.x += (t - self.x) * (1.0 - (-GLIDE_RATE * dt).exp());
+            self.target = if (t - self.x).abs() < 0.5 { self.x = t; None } else { Some(t) };
+        } else if self.vel.abs() >= COAST_MIN {
+            self.x += self.vel * dt;
+            self.vel *= (-COAST_FRICTION * dt).exp();
+            if self.x <= 0.0 || self.x >= max {
+                (self.x, self.vel) = (self.x.clamp(0.0, max), 0.0);
+            }
+        } else {
+            self.vel = 0.0;
+        }
+    }
 }
 
 /// Content width in pixels' units: the window's, less the margins, up to `CONTENT_MAX`.
@@ -232,7 +337,6 @@ fn content_w(w: f32, u: f32) -> f32 {
 /// window first gets fewer presets and sliders per row, the type above the clef, the best score and GO under the
 /// metronome; only when even that does not fit does everything shrink (`start_unit`).
 pub struct Flow {
-    pub per_line: usize,
     /// Top of the "Game settings" header.
     pub hdr_y: f32,
     /// The type is above the clef, not beside it.
@@ -254,7 +358,6 @@ pub struct Flow {
 /// `free_h` is the window's height in units: what the section does not need goes to the notes band.
 pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
     let cw = cw.max(0.0);
-    let per_line = (((cw - 2.0 * (ARROW_W + 10.0) + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
     // The carousel line, then the actions.
     let hdr_y = 100.0 + (block_h + 8.0) * 2.0;
     let stacked = cw < 652.0;
@@ -269,7 +372,7 @@ pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
     let band_h = (free_h - (min_h - BAND_MIN)).clamp(BAND_MIN, BAND_MAX);
     let slider_y = band_y + band_h + 8.0;
     Flow {
-        per_line, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
+        hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
         notes_y, band_y, band_h, slider_y, wide, min_h, metro_open: slider_y + 90.0 * rows,
     }
 }
@@ -405,7 +508,22 @@ fn preset_action(st: &mut Start, db: &Db, p: &Preset, set: bool) {
     }
 }
 
-/// A preset: name and hint ("21 notes · Stream" or "modified"). True when clicked.
+/// The preset's hint when it is not "modified": "21 notes · Stream".
+fn preset_hint(p: &Preset, tr: &Tr) -> String {
+    let s = p.settings;
+    format!("{} {} · {}", s.high - s.low + 1, tr.notes_count, tr.kinds[s.kind.min(1)])
+}
+
+/// Space between a block's text and its edge, in units.
+const BLOCK_PAD: f32 = 12.0;
+
+/// A preset block's width: its text (name or hint, whichever look it has) and a little padding, never wider than `max`.
+fn preset_width(f: &Fonts, p: &Preset, tr: &Tr, u: f32, max: f32) -> f32 {
+    let text = text_width(&f.bold, &p.name, 16.0 * u).max(text_width(&f.regular, &preset_hint(p, tr), 12.0 * u)).max(text_width(&f.regular, tr.modified, 12.0 * u));
+    (text + 2.0 * BLOCK_PAD * u).max(touch_min()).min(max)
+}
+
+/// A preset: name and hint ("21 notes · Stream" or "modified"), centred. True when clicked.
 fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> bool {
     let on = look == Look::Active;
     draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
@@ -413,14 +531,13 @@ fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * u, ACCENT);
     }
     let (fg, dim) = if on { (BG, BG) } else { (TEXT, TEXT_DIM) };
-    let room = r.w - 16.0 * u;
-    text(&f.bold, &fit(&f.bold, &p.name, 16.0 * u, room), r.x + 8.0 * u, r.y + r.h * 0.34, 16.0 * u, fg);
-    let s = p.settings;
-    let hint = match look {
-        Look::Modified => tr.modified.to_owned(),
-        _ => format!("{} {} · {}", s.high - s.low + 1, tr.notes_count, tr.kinds[s.kind.min(1)]),
-    };
-    text(&f.regular, &fit(&f.regular, &hint, 12.0 * u, room), r.x + 8.0 * u, r.y + r.h * 0.72, 12.0 * u, dim);
+    // Half the padding is enough to draw the text in: the block was measured to fit it, to the pixel.
+    let room = r.w - BLOCK_PAD * u;
+    let hint = if look == Look::Modified { tr.modified.to_owned() } else { preset_hint(p, tr) };
+    let name = fit(&f.bold, &p.name, 16.0 * u, room);
+    let hint = fit(&f.regular, &hint, 12.0 * u, room);
+    text(&f.bold, &name, r.x + (r.w - text_width(&f.bold, &name, 16.0 * u)) / 2.0, r.y + r.h * 0.34, 16.0 * u, fg);
+    text(&f.regular, &hint, r.x + (r.w - text_width(&f.regular, &hint, 12.0 * u)) / 2.0, r.y + r.h * 0.72, 12.0 * u, dim);
     m.clicked(r)
 }
 
@@ -511,45 +628,49 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
 
     let m = place(scrolled - spare / 2.0);
     label(x0, 80.0, tr.presets);
-    // One line of presets between two arrows (a swipe also moves it), and under it the actions on the selected preset.
-    let (k, gap, bh) = (fl.per_line, 10.0 * u, block_h(u));
-    let aw = (40.0 * u).max(touch_min());
-    let strip = Rect::new(x0 + aw + gap, 100.0 * u, cw - 2.0 * (aw + gap), bh * u);
-    let bw = ((strip.w - (k - 1) as f32 * gap) / k as f32).max(0.0);
-    let slot = |i: usize| Rect::new(strip.x + i as f32 * (bw + gap), strip.y, bw, strip.h);
+    // One line of presets that scrolls smoothly (drag, wheel, floating arrows), and under it the actions on the selected preset.
+    let (gap, bh) = (10.0 * u, block_h(u));
+    let strip = Rect::new(x0, 100.0 * u, cw, bh * u);
+    // Each block is as wide as its text; `blocks` are their (left, right) in the list's own pixels.
+    let blocks: Vec<(f32, f32)> = presets.iter().scan(0.0, |left, p| {
+        let l = *left;
+        *left += preset_width(f, p, tr, u, cw) + gap;
+        Some((l, *left - gap))
+    }).collect();
+    let max = carousel_max(&blocks, cw);
     let current = active(st.selected, &presets, &st.settings);
     let now = crate::now_ms();
     let held = crate::platform::touch() && st.long.held(m.down, m.pos, now, 8.0 * crate::platform::density());
     let mut field = None;
-    let selected_at = presets.iter().position(|p| Some(p.id) == st.selected).filter(|_| st.shown != st.selected);
-    st.first = carousel_first(st.first, presets.len(), k, selected_at);
+    if let Some(i) = presets.iter().position(|p| Some(p.id) == st.selected).filter(|_| st.shown != st.selected) {
+        st.car.show(i, &blocks, cw, !st.car.placed);
+    }
     st.shown = st.selected;
-    if arrow_button(m, Rect::new(x0, strip.y, aw, strip.h), true, st.first > 0, u) {
-        st.first -= 1;
+    // The arrows float over the list's ends, and only where it can still go.
+    let ar = (18.0 * u).max(touch_min() / 2.0);
+    let arrow = |left: bool| Rect::new(if left { strip.x + 4.0 * u } else { strip.right() - 4.0 * u - 2.0 * ar }, strip.y + strip.h / 2.0 - ar, 2.0 * ar, 2.0 * ar);
+    let shown = [true, false].map(|left| st.car.can_go(left, max).then(|| arrow(left)));
+    let dt = get_frame_time().min(0.05);
+    if strip.contains(m.pos) {
+        let (wx, wy) = mouse_wheel();
+        st.car.wheel(wx + wy, &blocks, cw);
     }
-    if arrow_button(m, Rect::new(x0 + cw - aw, strip.y, aw, strip.h), false, st.first + k < presets.len(), u) {
-        st.first += 1;
-    }
-    // A drag along the line moves it by whole blocks; blocks see no mouse during that gesture, its release included.
-    let mut bm = m;
-    if let Some((sx, first0, mut dragged)) = st.swipe {
-        let dx = m.pos.x - sx;
-        dragged |= dx.abs() > 8.0 * crate::platform::density();
-        if dragged {
-            st.first = carousel_first((first0 as f32 - dx / (bw + gap)).round().max(0.0) as usize, presets.len(), k, None);
-            bm = Mouse::NONE;
-        }
-        st.swipe = m.down.then_some((sx, first0, dragged));
-    }
-    if m.pressed && strip.contains(m.press) && st.swipe.is_none() {
-        st.swipe = Some((m.pos.x, st.first, false));
-    }
+    let on_arrow = |p: Vec2| shown.iter().flatten().any(|r| r.contains(p));
+    let over = strip.contains(m.press) && !on_arrow(m.press);
+    // A drag along the list: blocks see no mouse during that gesture, its release included.
+    let dragged = st.car.pointer(m, over, 8.0 * crate::platform::density(), dt, max);
+    st.car.update(dt, &blocks, cw);
+    // Blocks reach past the strip while they scroll: they see the mouse only inside it, and not under an arrow.
+    let bm = if dragged || !strip.contains(m.pos) || !strip.contains(m.press) || on_arrow(m.pos) || on_arrow(m.press) { Mouse::NONE } else { m };
     if presets.is_empty() {
         centered(&f.regular, tr.no_preset, strip, 18.0 * u, TEXT_DIM);
     }
-    for (i, p) in presets.iter().enumerate().skip(st.first).take(k) {
-        let r = slot(i - st.first);
-        if held && r.contains(m.press) && !st.swipe.is_some_and(|s| s.2) {
+    for (i, p) in presets.iter().enumerate() {
+        let r = Rect::new(strip.x + blocks[i].0 - st.car.x, strip.y, blocks[i].1 - blocks[i].0, strip.h);
+        if r.right() <= strip.x || r.x >= strip.right() {
+            continue;
+        }
+        if held && r.contains(m.press) && over && !dragged {
             st.edit(Some(p.id), p.name.clone());
         }
         let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
@@ -564,6 +685,14 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             }
         }
     }
+    // Clips the blocks to the strip (the screen is flat `BG`), then the arrows on top.
+    draw_rectangle(0.0, strip.y, strip.x, strip.h, BG);
+    draw_rectangle(strip.right(), strip.y, w - strip.right(), strip.h, BG);
+    for (left, r) in [true, false].into_iter().zip(shown) {
+        if r.is_some_and(|r| float_arrow(m, r, left, u)) {
+            st.car.step(left, &blocks, cw);
+        }
+    }
     // The actions: "+", "Rename", "set" and "×" (the last three act on the selected preset), or the name field over them.
     let bar = Rect::new(x0, (100.0 + bh + 8.0) * u, cw, bh * u);
     let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
@@ -571,11 +700,11 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         field = Some(bar);
     } else {
         let enabled = [presets.len() < MAX_PRESETS, chosen.is_some(), chosen.is_some_and(|p| !p.settings.same_game(&st.settings)), chosen.is_some()];
-        let widths = [40.0, 96.0, 64.0, 40.0];
-        let mut x = bar.x;
+        // Four equal buttons spread over the bar's width, shorter than the bar (the name field takes all of it).
+        let (gap, bt_h) = (8.0 * u, (32.0 * u).max(touch_min()).min(bar.h));
+        let bt_w = (bar.w - 3.0 * gap) / 4.0;
         for (i, (label, fs)) in [("+", 26.0), (tr.rename, 14.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
-            let r = Rect::new(x, bar.y, (widths[i] * u).max(touch_min()), bar.h);
-            x = r.right() + 8.0 * u;
+            let r = Rect::new(bar.x + i as f32 * (bt_w + gap), bar.y + (bar.h - bt_h) / 2.0, bt_w, bt_h);
             let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
             if let Some(c) = [Some(TINT_ADD), None, Some(TINT_SET), Some(TINT_DEL)][i] {
                 tint(r, c, enabled[i] && r.contains(m.pos));
@@ -854,20 +983,136 @@ mod tests {
     }
 
     #[test]
-    fn the_carousel_keeps_its_window_full_and_the_selection_in_view() {
-        assert_eq!(carousel_first(5, 3, 4, None), 0, "fewer presets than blocks");
-        assert_eq!(carousel_first(9, 10, 4, None), 6, "never past the last full window");
-        assert_eq!(carousel_first(2, 10, 4, Some(1)), 1, "selection on the left");
-        assert_eq!(carousel_first(2, 10, 4, Some(8)), 5, "selection on the right");
-        assert_eq!(carousel_first(2, 10, 4, Some(3)), 2, "already in view");
-        assert_eq!(carousel_first(0, 0, 4, None), 0);
+    fn the_carousel_goes_from_the_first_block_on_the_left_to_the_last_on_the_right() {
+        assert_eq!(carousel_max(&row(10, 100.0), 320.0), 770.0);
+        assert_eq!(carousel_max(&row(2, 100.0), 320.0), 0.0, "blocks that all fit: one position");
+        assert_eq!(carousel_max(&[], 320.0), 0.0);
+    }
+
+    /// `n` blocks `w` wide, 10 apart, from 0.
+    fn row(n: usize, w: f32) -> Vec<(f32, f32)> {
+        (0..n).map(|i| (i as f32 * (w + 10.0), i as f32 * (w + 10.0) + w)).collect()
+    }
+
+    const VIEW: f32 = 320.0;
+
+    fn at(x: f32) -> Carousel {
+        Carousel { x, placed: true, ..Carousel::default() }
+    }
+
+    /// A press at `x0`, a drag to `x1` over `frames` frames, then the release (one frame each, 16 ms).
+    fn swipe(car: &mut Carousel, x0: f32, x1: f32, frames: usize, max: f32) {
+        let m = |x: f32, down: bool, pressed: bool| Mouse { pos: vec2(x, 0.0), down, released: !down, press: vec2(x0, 0.0), pressed };
+        car.pointer(m(x0, true, true), true, 8.0, 0.016, max);
+        for f in 1..=frames {
+            car.pointer(m(x0 + (x1 - x0) * f as f32 / frames as f32, true, false), true, 8.0, 0.016, max);
+        }
+        car.pointer(m(x1, false, false), true, 8.0, 0.016, max);
+    }
+
+    fn settle(car: &mut Carousel, blocks: &[(f32, f32)]) {
+        for _ in 0..600 {
+            car.update(0.016, blocks, VIEW);
+        }
+    }
+
+    #[test]
+    fn the_carousel_stays_where_it_stops_even_next_to_a_block_centre() {
+        // Block 4 (440..540) is centred when x = 330.
+        let blocks = row(10, 100.0);
+        for x in [330.0, 340.0, 350.0, 310.0] {
+            let mut car = at(x);
+            settle(&mut car, &blocks);
+            assert_eq!(car.x, x);
+        }
+    }
+
+    #[test]
+    fn the_carousel_stays_in_range_and_never_moves_when_everything_fits() {
+        let blocks = row(10, 100.0);
+        let max = carousel_max(&blocks, VIEW);
+        let mut car = at(200.0);
+        swipe(&mut car, 100.0, 5000.0, 5, max);
+        settle(&mut car, &blocks);
+        assert_eq!(car.x, 0.0, "dragged right past the start");
+        swipe(&mut car, 5000.0, 0.0, 5, max);
+        settle(&mut car, &blocks);
+        assert_eq!(car.x, max, "flicked left past the end");
+        let few = row(2, 100.0);
+        let mut car = at(0.0);
+        swipe(&mut car, 400.0, 100.0, 4, 0.0);
+        settle(&mut car, &few);
+        assert_eq!(car.x, 0.0);
+        assert!(!car.can_go(true, 0.0) && !car.can_go(false, 0.0));
+    }
+
+    #[test]
+    fn a_drag_follows_the_pointer_and_a_flick_goes_further() {
+        let blocks = row(16, 100.0);
+        let max = carousel_max(&blocks, VIEW);
+        let mut slow = at(500.0);
+        let m = |x: f32, down: bool, pressed: bool| Mouse { pos: vec2(x, 0.0), down, released: !down, press: vec2(600.0, 0.0), pressed };
+        slow.pointer(m(600.0, true, true), true, 8.0, 0.016, max);
+        slow.pointer(m(450.0, true, false), true, 8.0, 0.016, max);
+        assert!((slow.x - 650.0).abs() < 1e-3, "the list follows the pointer pixel for pixel: {}", slow.x);
+        let (mut a, mut b) = (at(500.0), at(500.0));
+        swipe(&mut a, 600.0, 300.0, 40, max); // a slow drag
+        swipe(&mut b, 600.0, 300.0, 3, max); // a flick
+        settle(&mut a, &blocks);
+        settle(&mut b, &blocks);
+        assert!(b.x > a.x + 100.0, "a flick coasts: {} vs {}", b.x, a.x);
+        assert!(b.vel == 0.0 && b.target.is_none(), "and stops");
+    }
+
+    #[test]
+    fn a_press_on_a_moving_list_is_a_drag_and_a_tap_is_not() {
+        let blocks = row(16, 100.0);
+        let max = carousel_max(&blocks, VIEW);
+        let mut car = at(500.0);
+        car.step(false, &blocks, VIEW);
+        car.update(0.016, &blocks, VIEW);
+        let press = Mouse { pos: vec2(10.0, 0.0), down: true, released: false, press: vec2(10.0, 0.0), pressed: true };
+        assert!(car.pointer(press, true, 8.0, 0.016, max), "caught the glide: no click");
+        let mut still = at(500.0);
+        assert!(!still.pointer(press, true, 8.0, 0.016, max), "a tap on a resting list");
+        assert!(!still.pointer(Mouse { down: false, released: true, pressed: false, ..press }, true, 8.0, 0.016, max));
+    }
+
+    #[test]
+    fn arrows_the_wheel_and_the_selection_glide_block_by_block() {
+        // Block i is 110 i .. 110 i + 100, its centre 110 i + 50; the view's centre is x + 160.
+        let blocks = row(10, 100.0);
+        let mut car = at(0.0);
+        car.step(false, &blocks, VIEW);
+        car.step(false, &blocks, VIEW);
+        settle(&mut car, &blocks);
+        assert_eq!(car.x, 220.0, "two clicks in a row: block 3 (centre 380) is at the centre");
+        car.step(true, &blocks, VIEW);
+        settle(&mut car, &blocks);
+        assert_eq!(car.x, 110.0, "back to block 2");
+        let mut w = at(110.0);
+        w.wheel(0.4, &blocks, VIEW);
+        w.wheel(0.4, &blocks, VIEW);
+        settle(&mut w, &blocks);
+        assert_eq!(w.x, 110.0, "a touch pad's small movements add up before they step");
+        w.wheel(1.0, &blocks, VIEW);
+        settle(&mut w, &blocks);
+        assert_eq!(w.x, 0.0, "a positive wheel goes left (to the first block: the end stops it)");
+        let mut s = at(0.0);
+        s.show(2, &blocks, VIEW, false);
+        assert!(s.target.is_none(), "already in view: no move");
+        s.show(9, &blocks, VIEW, false);
+        settle(&mut s, &blocks);
+        assert_eq!(s.x, carousel_max(&blocks, VIEW), "the last block at the right edge");
+        s.show(0, &blocks, VIEW, true);
+        assert_eq!(s.x, 0.0, "a jump needs no glide");
     }
 
     #[test]
     fn the_mock_up_width_gives_the_mock_up_layout() {
         for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 208.0, 158.0), (16, 208.0, 158.0)] {
             let fl = flow(1232.0, 720.0, BLOCK_H);
-            assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (7, 4, true, false), "{n} presets");
+            assert_eq!((fl.cols, fl.wide, fl.stacked), (4, true, false), "{n} presets");
             assert_eq!((fl.hdr_y, fl.band_h, fl.slider_y), (hdr_y, band_h, hdr_y + 142.0 + band_h + 8.0), "{n} presets");
             assert_eq!(fl.go_row(true), (fl.slider_y + 90.0, fl.slider_y + 94.0));
             // The presets are one line and the actions another: the closed section's GO row sits under its header.
@@ -889,10 +1134,10 @@ mod tests {
     fn a_narrower_content_rearranges_before_anything_shrinks() {
         // Half screen at the height's scale (1.18): 760 units of content.
         let fl = flow(760.0 - 0.0, 1080.0 / 1.18, BLOCK_H);
-        assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (4, 2, false, false));
+        assert_eq!((fl.cols, fl.wide, fl.stacked), (2, false, false));
         // Narrower: the type goes above the clef, one slider per row.
         let fl = flow(560.0, 2000.0, BLOCK_H);
-        assert_eq!((fl.per_line, fl.cols, fl.stacked), (3, 1, true));
+        assert_eq!((fl.cols, fl.stacked), (1, true));
         assert_eq!(fl.go_row(true).1, fl.go_row(true).0 + 78.0);
         // The notes band takes what the rest leaves, within its bounds.
         assert_eq!(flow(1232.0, 10_000.0, BLOCK_H).band_h, BAND_MAX);
@@ -908,7 +1153,7 @@ mod tests {
         assert_eq!(hdr, 100.0 + 2.0 * (BLOCK_H + 8.0));
         for cw in [1232.0, 760.0, 455.0, 312.0, 100.0] {
             let fl = flow(cw, 2000.0, BLOCK_H);
-            assert!(fl.hdr_y == hdr && fl.per_line >= 1, "{cw}");
+            assert!(fl.hdr_y == hdr, "{cw}");
         }
     }
 
@@ -921,7 +1166,7 @@ mod tests {
         let u = start_unit(960.0, 1080.0);
         assert!(u > 1.1 && u < 1.5, "{u}");
         let fl = flow(content_w(960.0, u), 1080.0 / u, BLOCK_H);
-        assert_eq!((fl.per_line, fl.cols, fl.wide), (4, 2, false));
+        assert_eq!((fl.cols, fl.wide), (2, false));
     }
 
     #[test]
@@ -933,7 +1178,7 @@ mod tests {
                 let fl = flow(content_w(w, u), h / u, BLOCK_H);
                 assert!(fl.min_h * u <= h + 0.5, "{w}x{h} {presets}: {} * {u}", fl.min_h);
                 // The sliders and the buttons stay inside the width.
-                assert!(fl.colw > 0.0 && fl.per_line >= 1 && fl.band_h >= BAND_MIN);
+                assert!(fl.colw > 0.0 && fl.band_h >= BAND_MIN);
             }
         }
         assert_eq!(start_unit(0.0, 0.0), 0.0);

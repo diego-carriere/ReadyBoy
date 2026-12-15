@@ -519,6 +519,17 @@ pub fn arrow_button(m: Mouse, r: Rect, left: bool, enabled: bool, u: f32) -> boo
     enabled && m.clicked(r)
 }
 
+/// A round, see-through arrow floating over a list's edge: `r` is its square. True when clicked.
+pub fn float_arrow(m: Mouse, r: Rect, left: bool, u: f32) -> bool {
+    let (c, radius) = (r.center(), r.w / 2.0);
+    let hover = r.contains(m.pos);
+    // Dark, so the disc shows over a block as well as over the empty screen.
+    draw_circle(c.x, c.y, radius, if hover { Color { a: 0.85, ..if m.down { BUTTON_DOWN } else { BUTTON_HOVER } } } else { Color { a: 0.7, ..BG } });
+    let k = 6.0 * u * if left { -1.0 } else { 1.0 };
+    draw_triangle(vec2(c.x + k, c.y), vec2(c.x - k, c.y - 8.0 * u), vec2(c.x - k, c.y + 8.0 * u), Color { a: 0.85, ..TEXT });
+    m.clicked(r)
+}
+
 /// `Some(true)` on OK, `Some(false)` on cancel: the Cancel button, Escape (Android's back key) or, when
 /// `outside_cancels`, a click outside the dialog.
 pub fn dialog_result(m: Mouse, ok: Rect, cancel: Option<Rect>, frame: Rect, escape: bool, outside_cancels: bool) -> Option<bool> {
