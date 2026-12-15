@@ -59,7 +59,7 @@ pub struct PageGame {
     pub cursor: usize,
     pub score: i32,
     /// Record before this game: (right answers, milliseconds).
-    pub best: Option<(i32, i64)>,
+    pub best: Option<(i32, i64, Option<i32>)>,
     pub answers: Vec<Answer>,
     /// Unix seconds.
     pub started_at: i64,
@@ -76,7 +76,7 @@ pub struct PageGame {
 }
 
 impl PageGame {
-    pub fn new(settings: Settings, best: Option<(i32, i64)>, now_ms: f64, started_at: i64) -> PageGame {
+    pub fn new(settings: Settings, best: Option<(i32, i64, Option<i32>)>, now_ms: f64, started_at: i64) -> PageGame {
         let settings = Settings { kind: PAGE, ..settings.clamped() };
         let mut notes = Notes::new(&settings);
         // A melody page is finished with the tune that reaches the nominal count: a tune is never cut.

@@ -25,8 +25,12 @@ pub const DEFAULT_PRESETS: [(&str, usize, u8, u8, u8, u8); 12] = [
 /// Presets of the first nine entries of `DEFAULT_PRESETS` existed before schema 4: it gives them their shares.
 const OLD_PRESETS: usize = 9;
 
-/// A record: (score, time in ms, page games only).
-pub type Best = (i32, Option<i64>);
+/// A record: (score, time in ms for a page game, notes on the page for a melody page: the length of those pages
+/// varies, so they are ranked by right answers over notes).
+pub type Best = (i32, Option<i64>, Option<i32>);
+
+/// Rank of a game of the `games` table: its score, or for a melody page its share of right answers.
+const RANK: &str = "CASE WHEN melody = 1 AND kind = 1 THEN score * 1.0 / NULLIF((SELECT COUNT(*) FROM answers WHERE game_id = games.id), 0) ELSE score END";
 
 const SCHEMA_V1: &str = "
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -137,6 +141,8 @@ pub struct GameRecord<'a> {
 }
 
 pub struct HistoryRow {
+    /// Notes answered: the length of a finished page.
+    pub total: i32,
     pub month: u8,
     pub day: u8,
     pub time: String,
@@ -373,15 +379,15 @@ impl Db {
         logged(write())
     }
 
-    /// Best (score, time) among finished games of `preset` (`None`: custom games) of the same kind at exactly these
-    /// settings; page games ignore duration and speed (hidden in page mode). Ties on score go to the shorter time
-    /// (always NULL in stream).
+    /// Best (score, time, page length) among finished games of `preset` (`None`: custom games) of the same kind at exactly these
+    /// settings; page games ignore duration and speed (hidden in page mode). Ties on score (on the share of right
+    /// answers for a melody page) go to the shorter time (always NULL in stream).
     pub fn best(&self, s: &Settings, preset: Option<i64>) -> Option<Best> {
-        let q = "SELECT score, elapsed_ms FROM games WHERE finished = 1 AND preset_id IS ?8 AND kind = ?7 AND clef = ?1 AND low = ?2
+        let q = format!("SELECT score, elapsed_ms, CASE WHEN melody = 1 AND kind = 1 THEN (SELECT COUNT(*) FROM answers WHERE game_id = games.id) END FROM games WHERE finished = 1 AND preset_id IS ?8 AND kind = ?7 AND clef = ?1 AND low = ?2
                  AND high = ?3 AND interval = ?4 AND half = ?9 AND eighth = ?10 AND melody = ?11 AND (kind = 1 OR (duration_ms = ?5 AND max_speed = ?6))
-                 ORDER BY score DESC, elapsed_ms ASC LIMIT 1";
+                 ORDER BY {RANK} DESC, elapsed_ms ASC LIMIT 1");
         let params = params![s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.kind as i64, preset, s.half, s.eighth, s.melody];
-        let row = self.conn.as_ref()?.query_row(q, params, |r| Ok((r.get(0)?, r.get(1)?)));
+        let row = self.conn.as_ref()?.query_row(&q, params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
         logged(match row {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             r => r.map(Some),
@@ -391,25 +397,26 @@ impl Db {
     /// Newest first; `None` when the database is unavailable.
     pub fn history(&self, limit: usize) -> Option<Vec<HistoryRow>> {
         // Record ids are computed in one pass over the finished games, then matched with the newest rows.
-        let q = "WITH best AS (
+        let q = format!("WITH best AS (
                     SELECT id FROM (SELECT id, ROW_NUMBER() OVER (
                         PARTITION BY preset_id, kind, clef, low, high, interval, half, eighth, melody,
                             CASE kind WHEN 0 THEN duration_ms END, CASE kind WHEN 0 THEN max_speed END
-                        ORDER BY score DESC, elapsed_ms ASC, started_at ASC, id ASC) AS rn
+                        ORDER BY {RANK} DESC, elapsed_ms ASC, started_at ASC, id ASC) AS rn
                         FROM games WHERE finished = 1) WHERE rn = 1),
                  recent AS (SELECT * FROM games ORDER BY started_at DESC, id DESC LIMIT ?1)
                  SELECT CAST(strftime('%m', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     CAST(strftime('%d', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     strftime('%H:%M', g.started_at, 'unixepoch', 'localtime'),
                     g.kind, g.clef, g.low, g.high, g.interval, g.duration_ms, g.max_speed, g.score, g.finished,
-                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name, g.half, g.eighth, g.melody
-                 FROM recent g LEFT JOIN presets p ON p.id = g.preset_id ORDER BY g.started_at DESC, g.id DESC";
+                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name, g.half, g.eighth, g.melody, (SELECT COUNT(*) FROM answers WHERE game_id = g.id)
+                 FROM recent g LEFT JOIN presets p ON p.id = g.preset_id ORDER BY g.started_at DESC, g.id DESC");
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<Vec<HistoryRow>> {
-            conn.prepare(q)?
+            conn.prepare(&q)?
                 .query_map([limit.min(HISTORY_LIMIT) as i64], |r| {
                     let int = |i| r.get::<_, Option<i64>>(i);
                     Ok(HistoryRow {
+                        total: narrow(int(18)?, 0, i64::from(i32::MAX), 0),
                         month: narrow(int(0)?, 0, 255, 0),
                         day: narrow(int(1)?, 0, 255, 0),
                         time: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
@@ -617,8 +624,8 @@ mod tests {
         let s = Settings::default();
         db.save_game(&played(1, s, 30, Some(1)));
         db.save_game(&played(2, s, 50, None));
-        assert_eq!(db.best(&s, Some(1)), Some((30, None)));
-        assert_eq!(db.best(&s, None), Some((50, None)));
+        assert_eq!(db.best(&s, Some(1)), Some((30, None, None)));
+        assert_eq!(db.best(&s, None), Some((50, None, None)));
         let twin = db.add_preset("twin", &s).unwrap();
         assert_eq!(db.best(&s, Some(twin)), None);
     }
@@ -660,7 +667,7 @@ mod tests {
         let s = Settings::default();
         db.save_game(&played(1, s, 30, Some(1)));
         db.save_game(&GameRecord { elapsed_ms: Some(30_000), ..rec(2, s, 99, false) });
-        assert_eq!(db.best(&s, Some(1)), Some((30, None)));
+        assert_eq!(db.best(&s, Some(1)), Some((30, None, None)));
         assert_eq!(db.best(&s, None), None);
         assert!(db.history(10).unwrap().iter().filter(|r| r.record).count() == 1);
     }
@@ -673,7 +680,7 @@ mod tests {
         db.delete_preset(1);
         assert_eq!(db.presets().len(), 11);
         assert!(db.presets().iter().all(|p| p.id != 1));
-        assert_eq!(db.best(&s, None), Some((40, None)));
+        assert_eq!(db.best(&s, None), Some((40, None, None)));
         assert_eq!(db.history(10).unwrap()[0].preset, None);
     }
 
@@ -797,13 +804,38 @@ mod tests {
         db.save_game(&rec(1, s, 30, true));
         db.save_game(&page(2, s, 39, 60_000));
         db.save_game(&page(3, s, 40, 90_000));
-        assert_eq!(db.best(&p, None), Some((40, Some(90_000))));
+        assert_eq!(db.best(&p, None), Some((40, Some(90_000), None)));
         db.save_game(&page(4, s, 40, 80_000));
-        assert_eq!(db.best(&p, None), Some((40, Some(80_000))));
-        assert_eq!(db.best(&s, None), Some((30, None)));
+        assert_eq!(db.best(&p, None), Some((40, Some(80_000), None)));
+        assert_eq!(db.best(&s, None), Some((30, None, None)));
         // Duration and speed are hidden in page mode: they do not split page records.
-        assert_eq!(db.best(&Settings { duration_ms: 30_000, max_speed: 144, ..p }, None), Some((40, Some(80_000))));
+        assert_eq!(db.best(&Settings { duration_ms: 30_000, max_speed: 144, ..p }, None), Some((40, Some(80_000), None)));
         assert_eq!(db.best(&Settings { interval: 3, ..p }, None), None);
+    }
+
+    /// A finished melody page of `total` notes, `right` of them right.
+    fn save_melody_page(db: &Db, t: i64, right: usize, total: usize, ms: i64) {
+        let answers: Vec<Answer> = (0..total).map(|i| Answer { note: 16, key: Some(0), correct: i < right, response_ms: Some(500) }).collect();
+        let s = Settings { kind: PAGE, melody: true, ..Settings::default() };
+        db.save_game(&GameRecord { started_at: t, settings: s, score: right as i32, finished: true, answers: &answers, elapsed_ms: Some(ms), preset_id: None }).unwrap();
+    }
+
+    #[test]
+    fn melody_pages_are_ranked_by_ratio_then_time() {
+        let db = memory();
+        let p = Settings { kind: PAGE, melody: true, ..Settings::default() };
+        save_melody_page(&db, 1, 130, 165, 100_000); // 0.79
+        assert_eq!(db.best(&p, None), Some((130, Some(100_000), Some(165))));
+        save_melody_page(&db, 2, 120, 120, 90_000); // 1.0: fewer right answers, but a better page
+        assert_eq!(db.best(&p, None), Some((120, Some(90_000), Some(120))));
+        save_melody_page(&db, 3, 100, 100, 80_000); // the same ratio, a shorter time
+        assert_eq!(db.best(&p, None), Some((100, Some(80_000), Some(100))));
+        let rows = db.history(10).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.score, r.total, r.record)).collect::<Vec<_>>(), [(100, 100, true), (120, 120, false), (130, 165, false)]);
+        // Random pages keep ranking by right answers, and carry no page length.
+        let r = Settings { melody: false, ..p };
+        db.save_game(&page(4, r, 40, 90_000));
+        assert_eq!(db.best(&r, None), Some((40, Some(90_000), None)));
     }
 
     #[test]
@@ -868,7 +900,7 @@ mod tests {
         assert_eq!(rows.len(), 500);
         assert!(t.elapsed().as_millis() < 1000, "history took {:?}", t.elapsed());
         assert_eq!(rows.iter().filter(|r| r.record).count(), 0); // the oldest best game (t = 96) is not among the 500 newest
-        assert_eq!(db.best(&Settings { half: 0, ..Settings::default() }, None), Some((96, None)));
+        assert_eq!(db.best(&Settings { half: 0, ..Settings::default() }, None), Some((96, None, None)));
     }
 
     #[test]
@@ -902,14 +934,14 @@ mod tests {
         let s = Settings::default();
         let other = Settings { interval: 3, ..s };
         db.save_game(&rec(1, s, 30, true)); db.save_game(&rec(2, s, 50, false)); db.save_game(&rec(3, other, 40, true));
-        assert_eq!(db.best(&s, None), Some((30, None)));
-        assert_eq!(db.best(&other, None), Some((40, None)));
+        assert_eq!(db.best(&s, None), Some((30, None, None)));
+        assert_eq!(db.best(&other, None), Some((40, None, None)));
         assert_eq!(db.best(&Settings { duration_ms: 60_000, ..s }, None), None);
         // The note values are part of the game: other shares, other records.
         assert_eq!(db.best(&Settings { eighth: 10, half: 30, ..s }, None), None);
         db.save_game(&rec(4, Settings { eighth: 10, half: 30, ..s }, 20, true));
-        assert_eq!(db.best(&Settings { eighth: 10, half: 30, ..s }, None), Some((20, None)));
-        assert_eq!(db.best(&s, None), Some((30, None)));
+        assert_eq!(db.best(&Settings { eighth: 10, half: 30, ..s }, None), Some((20, None, None)));
+        assert_eq!(db.best(&s, None), Some((30, None, None)));
         let shares: Vec<(u8, u8, bool)> = db.history(10).unwrap().iter().map(|r| (r.settings.half, r.settings.eighth, r.record)).collect();
         assert_eq!(shares[0], (30, 10, true));
     }
@@ -941,7 +973,7 @@ mod tests {
         db.save_game(&rec(1, s, 30, true));
         assert_eq!(db.best(&m, None), None);
         db.save_game(&rec(2, m, 20, true));
-        assert_eq!((db.best(&s, None), db.best(&m, None)), (Some((30, None)), Some((20, None))));
+        assert_eq!((db.best(&s, None), db.best(&m, None)), (Some((30, None, None)), Some((20, None, None))));
         let rows: Vec<(bool, bool)> = db.history(10).unwrap().iter().map(|r| (r.settings.melody, r.record)).collect();
         assert_eq!(rows, [(true, true), (false, true)]);
     }
@@ -993,7 +1025,7 @@ mod tests {
         let rows = db.history(10).unwrap();
         assert_eq!((rows.len(), rows[0].settings.half, rows[0].settings.eighth, rows[0].preset.as_deref()), (1, 0, 0, Some("easy G")));
         assert_eq!(db.best(&db.presets()[0].settings, Some(1)), None);
-        assert_eq!(db.best(&Settings { half: 0, ..db.presets()[0].settings }, Some(1)), Some((37, None)));
+        assert_eq!(db.best(&Settings { half: 0, ..db.presets()[0].settings }, Some(1)), Some((37, None, None)));
         drop(db);
         assert_eq!(Db::open_at(&p).presets().len(), 13); // a second open does not migrate again
         cleanup(&p);

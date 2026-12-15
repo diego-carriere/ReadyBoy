@@ -231,10 +231,11 @@ fn time_label(ms: f64) -> String {
     format!("{}:{:02}.{}", t / 600, t / 10 % 60, t % 10)
 }
 
-/// A best score, with its time for a page game.
+/// A best score, with its time for a page game and the length of a melody page.
 fn best_label(best: Option<Best>) -> String {
     match best {
-        Some((score, Some(ms))) => format!("{score} · {}", time_label(ms as f64)),
+        Some((score, Some(ms), Some(total))) => format!("{score}/{total} · {}", time_label(ms as f64)),
+        Some((score, Some(ms), None)) => format!("{score} · {}", time_label(ms as f64)),
         b => score_or_dash(b.map(|b| b.0)),
     }
 }
@@ -323,7 +324,7 @@ fn start_game(db: &Db, s: Settings, preset: Option<i64>) -> Screen {
         let l = game_layout(screen_width(), screen_height(), s.clef == 2, true);
         return Screen::Game(Box::new(Game::new(s, best.map(|b| b.0), view_w(&l), now_ms(), unix_now())), preset);
     }
-    let best = best.and_then(|(score, ms)| Some((score, ms?)));
+    let best = best.and_then(|(score, ms, total)| Some((score, ms?, total)));
     let game = PageGame::new(s, best, now_ms(), unix_now());
     if let Some((w, h)) = page_window_size(s.clef, game.bars(), screen_width(), screen_height()) {
         request_new_screen_size(w, h);
@@ -366,10 +367,15 @@ fn end_title(score: i32, best: Option<i32>) -> EndTitle {
     if score > best.unwrap_or(0) { EndTitle::NewBest(label) } else { EndTitle::Best(label) }
 }
 
-/// Page ranking: more right answers first, then the shorter time.
-fn page_end_title(score: i32, ms: i64, best: Option<(i32, i64)>) -> EndTitle {
-    let label = best.map(|(s, t)| best_label(Some((s, Some(t)))));
-    let beats = best.map_or(score > 0, |(s, t)| score > s || (score == s && ms < t));
+/// Page ranking: more right answers first, then the shorter time. A melody page (its record has a length) is
+/// ranked by the share of right answers over its `total` notes, since those pages differ in length.
+fn page_end_title(score: i32, total: i32, ms: i64, best: Option<(i32, i64, Option<i32>)>) -> EndTitle {
+    let label = best.map(|(s, t, n)| best_label(Some((s, Some(t), n))));
+    let beats = best.map_or(score > 0, |(s, t, n)| {
+        // Shares compared by cross-multiplying (the lengths are positive).
+        let (mine, theirs) = n.map_or((score, s), |n| (score * n, s * total));
+        mine > theirs || (mine == theirs && ms < t)
+    });
     if beats { EndTitle::NewBest(label) } else { EndTitle::Best(label) }
 }
 
@@ -402,7 +408,7 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
             r.elapsed_ms.map_or("–".into(), |ms| time_label(ms as f64)),
             match (r.finished, s.melody) {
                 (false, _) => "–".into(),
-                (true, true) => r.score.to_string(), // a melody page ends on a tune: its length varies
+                (true, true) => format!("{}/{}", r.score, r.total), // a melody page ends on a tune: its length varies
                 (true, false) => format!("{}/{}", r.score, page::total(s.clef)),
             },
             mark.into(),
@@ -882,7 +888,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         let elapsed = g.elapsed_ms(now);
         let wrong = g.answers.iter().filter(|a| !a.correct).count();
         let detail = format!("{} · {wrong} {}", time_label(elapsed), tr.wrong);
-        let title = page_end_title(g.score, elapsed as i64, g.best);
+        let title = page_end_title(g.score, g.total() as i32, elapsed as i64, g.best);
         let again = end_panel(f, tr, u, &format!("{}/{}", g.score, g.total()), title, &detail, &g.titles())?;
         return Some(if again { start_game(db, g.settings, preset) } else { Screen::Start });
     }
@@ -1110,12 +1116,19 @@ mod tests {
 
     #[test]
     fn page_ranking() {
-        assert_eq!(page_end_title(40, 90_000, Some((39, 60_000))), EndTitle::NewBest(Some("39 · 1:00.0".into())));
-        assert_eq!(page_end_title(40, 80_000, Some((40, 90_000))), EndTitle::NewBest(Some("40 · 1:30.0".into())));
-        assert_eq!(page_end_title(40, 90_000, Some((40, 90_000))), EndTitle::Best(Some("40 · 1:30.0".into())));
-        assert_eq!(page_end_title(39, 10_000, Some((40, 90_000))), EndTitle::Best(Some("40 · 1:30.0".into())));
-        assert_eq!(page_end_title(0, 10_000, None), EndTitle::Best(None));
-        assert_eq!(page_end_title(1, 10_000, None), EndTitle::NewBest(None));
+        assert_eq!(page_end_title(40, 120, 90_000, Some((39, 60_000, None))), EndTitle::NewBest(Some("39 · 1:00.0".into())));
+        assert_eq!(page_end_title(40, 120, 80_000, Some((40, 90_000, None))), EndTitle::NewBest(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(40, 120, 90_000, Some((40, 90_000, None))), EndTitle::Best(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(39, 120, 10_000, Some((40, 90_000, None))), EndTitle::Best(Some("40 · 1:30.0".into())));
+        assert_eq!(page_end_title(0, 120, 10_000, None), EndTitle::Best(None));
+        assert_eq!(page_end_title(1, 120, 10_000, None), EndTitle::NewBest(None));
+        // A melody page counts right answers over the notes of its page.
+        let best = Some((130, 100_000, Some(165)));
+        assert_eq!(page_end_title(120, 120, 90_000, best), EndTitle::NewBest(Some("130/165 · 1:40.0".into())));
+        assert_eq!(page_end_title(140, 190, 90_000, best), EndTitle::Best(Some("130/165 · 1:40.0".into())));
+        assert_eq!(page_end_title(130, 165, 90_000, best), EndTitle::NewBest(Some("130/165 · 1:40.0".into())));
+        assert_eq!(page_end_title(130, 165, 100_000, best), EndTitle::Best(Some("130/165 · 1:40.0".into())));
+        assert_eq!(page_end_title(0, 165, 10_000, None), EndTitle::Best(None));
     }
 
     #[test]
@@ -1170,8 +1183,9 @@ mod tests {
         assert_eq!(time_label(65_349.0), "1:05.3");
         assert_eq!(time_label(0.0), "0:00.0");
         assert_eq!(best_label(None), "–");
-        assert_eq!(best_label(Some((42, None))), "42");
-        assert_eq!(best_label(Some((42, Some(65_349)))), "42 · 1:05.3");
+        assert_eq!(best_label(Some((42, None, None))), "42");
+        assert_eq!(best_label(Some((42, Some(65_349), None))), "42 · 1:05.3");
+        assert_eq!(best_label(Some((71, Some(185_400), Some(131)))), "71/131 · 3:05.4");
     }
 
     #[test]
@@ -1252,7 +1266,7 @@ mod tests {
 
     #[test]
     fn history_labels() {
-        let row = HistoryRow { month: 11, day: 30, time: "21:42".into(), settings: Settings::default(),
+        let row = HistoryRow { total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings::default(),
                                score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
         assert_eq!(history_columns(&i18n::EN, &row), ["Nov 30 21:42", "G clef · easy G", "2 min", "48", "★ best"].map(String::from));
         let custom = HistoryRow { settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
@@ -1263,7 +1277,7 @@ mod tests {
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));
         // A melody page ends on a tune: its length is not the page's nominal count.
         let tunes = HistoryRow { settings: Settings { melody: true, ..page.settings }, ..page };
-        assert_eq!(history_columns(&i18n::EN, &tunes)[3], "71");
+        assert_eq!(history_columns(&i18n::EN, &HistoryRow { total: 131, ..tunes })[3], "71/131");
     }
 
     #[test]
