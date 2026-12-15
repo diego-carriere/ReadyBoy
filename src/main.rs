@@ -400,7 +400,11 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
             date,
             format!("{} · {} · {level}", tr.kinds[1], tr.clefs[s.clef.min(2)]),
             r.elapsed_ms.map_or("–".into(), |ms| time_label(ms as f64)),
-            if r.finished { format!("{}/{}", r.score, page::total(s.clef)) } else { "–".into() },
+            match (r.finished, s.melody) {
+                (false, _) => "–".into(),
+                (true, true) => r.score.to_string(), // a melody page ends on a tune: its length varies
+                (true, false) => format!("{}/{}", r.score, page::total(s.clef)),
+            },
             mark.into(),
         ];
     }
@@ -1232,6 +1236,9 @@ mod tests {
         let page = HistoryRow { settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71,
                                 preset: Some("easy G+F".into()), ..row };
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));
+        // A melody page ends on a tune: its length is not the page's nominal count.
+        let tunes = HistoryRow { settings: Settings { melody: true, ..page.settings }, ..page };
+        assert_eq!(history_columns(&i18n::EN, &tunes)[3], "71");
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub struct PageGame {
     /// Eighth-note tick at which each note starts, and where the last one ends.
     starts: Vec<u32>,
     end_tick: u32,
+    /// Notes on the page: `total(clef)`, or a little more when the last tune ends after it.
+    count: usize,
     /// When the cursor note became current.
     since_ms: f64,
     end_ms: Option<f64>,
@@ -77,9 +79,11 @@ impl PageGame {
     pub fn new(settings: Settings, best: Option<(i32, i64)>, now_ms: f64, started_at: i64) -> PageGame {
         let settings = Settings { kind: PAGE, ..settings.clamped() };
         let mut notes = Notes::new(&settings);
-        let count = total(settings.clef);
-        for _ in 0..count {
+        // A melody page is finished with the tune that reaches the nominal count: a tune is never cut.
+        let mut count = 0;
+        while count < total(settings.clef) || notes.mid_tune() {
             notes.next();
+            count += 1;
         }
         // A pair of eighths is never cut by the end of the page.
         let last = count as i32 - 1;
@@ -94,7 +98,7 @@ impl PageGame {
                 start
             })
             .collect();
-        PageGame { settings, notes, cursor: 0, score: 0, best, answers: Vec::new(), started_at, starts, end_tick, start_ms: now_ms, since_ms: now_ms, end_ms: None, key: None }
+        PageGame { settings, notes, cursor: 0, score: 0, best, answers: Vec::new(), started_at, starts, end_tick, count, start_ms: now_ms, since_ms: now_ms, end_ms: None, key: None }
     }
 
     /// Eighth-note tick where note `i` starts.
@@ -113,7 +117,7 @@ impl PageGame {
     }
 
     pub fn total(&self) -> usize {
-        total(self.settings.clef)
+        self.count
     }
 
     pub fn finished(&self) -> bool {
@@ -289,6 +293,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn melody_page_ends_on_a_tune() {
+        for clef in 0..3 {
+            for seed in 0..30 {
+                macroquad::rand::srand(seed);
+                let (low, high) = CLEF_SPAN[clef];
+                let s = Settings { melody: true, low, high, half: 40, eighth: 30, ..Settings::default().with_clef(clef) };
+                let mut g = PageGame::new(s, None, 0.0, 0);
+                assert!(g.total() >= total(clef) && g.total() < total(clef) + 80, "{clef} seed {seed}: {}", g.total());
+                // Whole bars: the last note ends on a barline.
+                let end = g.start(g.total() - 1) + g.notes.dur(g.total() as i32 - 1).unwrap().ticks();
+                assert_eq!(end % TICKS_PER_BAR, 0);
+                assert_eq!(g.bars() as u32 * TICKS_PER_BAR, end);
+                assert!(!g.notes.mid_tune());
+                assert!(g.notes.titles(g.total() as i32 - 1).len() >= 2);
+                for i in 0..g.total() {
+                    assert!(!g.finished());
+                    g.press(right(&g));
+                    g.apply_key(i as f64);
+                }
+                assert!(g.finished());
+            }
+        }
+    }
+
+    #[test]
+    fn a_random_page_keeps_its_count() {
+        assert_eq!([0, 1, 2].map(|c| game(c).total()), [120, 120, 80]);
     }
 
     #[test]
