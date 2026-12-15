@@ -420,6 +420,11 @@ impl Game {
         self.key = Some(key);
     }
 
+    /// Titles of the tunes the game has reached (melody games), in order.
+    pub fn titles(&self) -> Vec<&str> {
+        self.notes.titles(self.current)
+    }
+
     /// The note waiting for an answer.
     pub fn current_note(&self) -> Option<u8> {
         self.notes.get(self.current).map(|(n, _)| n)
@@ -574,6 +579,19 @@ mod tests {
             let (_, pos) = g.visible(1000.0);
             g.tick(pos, 16.0 * i as f64);
         }
+    }
+
+    #[test]
+    fn a_game_names_the_tunes_it_reached() {
+        macroquad::rand::srand(7);
+        let mut g = Game::new(tunes(), None, 1000.0, 0.0, 0);
+        g.metronom.offset = 100.0;
+        g.visible(1000.0);
+        assert_eq!(g.titles().len(), 1);
+        let mut random = Game::new(Settings::default(), None, 1000.0, 0.0, 0);
+        random.metronom.offset = 100.0;
+        random.visible(1000.0);
+        assert!(random.titles().is_empty());
     }
 
     #[test]

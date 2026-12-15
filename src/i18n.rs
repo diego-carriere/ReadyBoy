@@ -8,6 +8,8 @@ pub struct Tr {
     /// Random notes, or tunes.
     pub sources: [&'static str; 2],
     pub no_melody: &'static str,
+    /// Start of the end panel's line of tunes played.
+    pub melodies_played: &'static str,
     /// Game types: stream, page.
     pub kinds: [&'static str; 2],
     pub game_settings: &'static str,
@@ -88,6 +90,7 @@ pub static EN: Tr = Tr {
     source_label: "Note source",
     sources: ["Random", "Melodies"],
     no_melody: "No melody fits these settings",
+    melodies_played: "Melodies",
     kinds: ["Stream", "Page"],
     game_settings: "Game settings",
     time: "Time",

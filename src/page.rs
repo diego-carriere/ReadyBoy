@@ -120,6 +120,11 @@ impl PageGame {
         self.count
     }
 
+    /// Titles of the tunes the cursor has reached (melody pages), in order.
+    pub fn titles(&self) -> Vec<&str> {
+        self.notes.titles(self.cursor.min(self.count.saturating_sub(1)) as i32)
+    }
+
     pub fn finished(&self) -> bool {
         self.cursor >= self.total()
     }
@@ -297,10 +302,9 @@ mod tests {
 
     #[test]
     fn melody_page_ends_on_a_tune() {
-        for clef in 0..3 {
+        for (clef, &(low, high)) in CLEF_SPAN.iter().enumerate() {
             for seed in 0..30 {
                 macroquad::rand::srand(seed);
-                let (low, high) = CLEF_SPAN[clef];
                 let s = Settings { melody: true, low, high, half: 40, eighth: 30, ..Settings::default().with_clef(clef) };
                 let mut g = PageGame::new(s, None, 0.0, 0);
                 assert!(g.total() >= total(clef) && g.total() < total(clef) + 80, "{clef} seed {seed}: {}", g.total());
@@ -318,6 +322,17 @@ mod tests {
                 assert!(g.finished());
             }
         }
+    }
+
+    #[test]
+    fn a_page_names_its_tunes() {
+        macroquad::rand::srand(2);
+        let s = Settings { melody: true, low: 0, high: 32, half: 40, eighth: 30, ..Settings::default() };
+        let mut g = PageGame::new(s, None, 0.0, 0);
+        assert_eq!(g.titles().len(), 1);
+        g.cursor = g.total();
+        assert!(g.titles().len() >= 2);
+        assert!(game(0).titles().is_empty());
     }
 
     #[test]
