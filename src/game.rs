@@ -29,11 +29,13 @@ pub struct Settings {
     pub half: u8,
     /// Share of eighth notes (they come in pairs), in percent (steps of 10); quarter notes are the rest.
     pub eighth: u8,
+    /// Play tunes of the collection instead of random notes.
+    pub melody: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240, half: 40, eighth: 0 }
+        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240, half: 40, eighth: 0, melody: false }
     }
 }
 
@@ -67,7 +69,7 @@ impl Settings {
     /// The same game: equal settings, except duration and speed, which a page game hides and ignores.
     pub fn same_game(&self, other: &Settings) -> bool {
         let (a, b) = (self, other);
-        (a.kind, a.clef, a.low, a.high, a.interval, a.half, a.eighth) == (b.kind, b.clef, b.low, b.high, b.interval, b.half, b.eighth)
+        (a.kind, a.clef, a.low, a.high, a.interval, a.half, a.eighth, a.melody) == (b.kind, b.clef, b.low, b.high, b.interval, b.half, b.eighth, b.melody)
             && (a.kind == PAGE || (a.duration_ms, a.max_speed) == (b.duration_ms, b.max_speed))
     }
 
@@ -86,6 +88,7 @@ impl Settings {
             max_speed: SPEEDS.iter().copied().min_by_key(|s| s.abs_diff(self.max_speed)).unwrap_or(SPEEDS[2]),
             half,
             eighth: ((self.eighth.min(100) + 5) / 10 * 10).min(100 - half),
+            melody: self.melody,
         }
     }
 }
@@ -495,6 +498,12 @@ mod tests {
     }
 
     #[test]
+    fn melody_distinguishes_games() {
+        assert!(!Settings::default().melody);
+        assert!(!Settings::default().same_game(&Settings { melody: true, ..Settings::default() }));
+    }
+
+    #[test]
     fn same_game_rules() {
         let s = Settings::default();
         assert!(s.same_game(&s));
@@ -543,8 +552,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped() {
-        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5, half: 200, eighth: 9 };
-        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144, half: 100, eighth: 0 });
+        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5, half: 200, eighth: 9, melody: false };
+        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144, half: 100, eighth: 0, melody: false });
         assert_eq!(Settings { duration_ms: 104_000, max_speed: 250, ..Settings::default() }.clamped().duration_ms, 90_000);
     }
 

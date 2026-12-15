@@ -188,6 +188,7 @@ fn settings_from([kind, clef, low, high, interval, duration_ms, max_speed, half,
         max_speed: narrow(max_speed, min, max, d.max_speed),
         half: narrow(half, 0, 255, d.half),
         eighth: narrow(eighth, 0, 255, d.eighth),
+        melody: d.melody,
     }
     .clamped()
 }
@@ -956,7 +957,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { kind: PAGE, clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300, half: 30, eighth: 20 };
+        let s = Settings { kind: PAGE, clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300, half: 30, eighth: 20, melody: false };
         for db in [memory(), Db::disabled()] {
             assert_ne!(db.load_settings(), s);
             db.save_settings(&s);
