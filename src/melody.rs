@@ -150,7 +150,12 @@ impl Picker {
                 None => groups.push((v.title.clone(), vec![i])),
             }
         }
-        let groups: Vec<Vec<usize>> = groups.into_iter().map(|g| g.1).collect();
+        // A phrase is played only where no longer version of its title fits: the whole tune wins.
+        let inside = |a: &Version, b: &Version| b.notes.len() > a.notes.len() && b.notes.windows(a.notes.len()).any(|w| w == a.notes);
+        let groups: Vec<Vec<usize>> = groups
+            .into_iter()
+            .map(|g| g.1.iter().copied().filter(|&i| !g.1.iter().any(|&j| inside(&versions[i], &versions[j]))).collect())
+            .collect();
         (!groups.is_empty()).then(|| Picker { settings: *s, versions, groups, bag: Vec::new(), last: None })
     }
 
@@ -236,6 +241,24 @@ mod tests {
         let (_, notes) = Picker::over(versions, &s).unwrap().next_tune();
         assert!(notes.iter().all(|n| (16..=22).contains(&n.0)));
         assert!(Picker::over(parse("# A\nC4 D4 E4 D4").unwrap(), &Settings { low: 20, high: 21, ..all() }).is_none());
+    }
+
+    #[test]
+    fn a_phrase_is_played_only_when_its_whole_tune_does_not_fit() {
+        macroquad::rand::srand(4);
+        // The phrase is the start, the middle and the end of the whole (and the pair of bars is a phrase of both).
+        let text = "# A\nC4 D4 E4 F4 | G4 A4 B4 C5 | C5 B4 A4 G4\n# A\nC4 D4 E4 F4\n# A\nG4 A4 B4 C5\n# A\nC5 B4 A4 G4 | C5 B4 A4 G4";
+        let versions = parse(text).unwrap();
+        let wide = Settings { low: 0, high: 32, ..all() };
+        let mut p = Picker::over(versions.clone(), &wide).unwrap();
+        for _ in 0..40 {
+            let notes = p.next_tune().1;
+            // The whole tune (12 notes) or the unrelated last version (8 notes), never a piece of the whole.
+            assert!(notes.len() == 12 || notes.len() == 8, "{} notes", notes.len());
+        }
+        // Where only a phrase fits, the phrase is played.
+        let narrow = Settings { low: 16, high: 19, ..all() };
+        assert_eq!(Picker::over(versions, &narrow).unwrap().next_tune().1.len(), 4);
     }
 
     #[test]
