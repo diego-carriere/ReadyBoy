@@ -290,7 +290,7 @@ pub fn centered(font: &Font, s: &str, r: Rect, fs: f32, color: Color) {
     text(font, s, r.x + (r.w - text_width(font, s, fs)) / 2.0, r.y + r.h / 2.0, fs, color);
 }
 
-fn draw_button(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32, accent: bool) -> bool {
+pub fn draw_button(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32, accent: bool) -> bool {
     let hover = r.contains(m.pos);
     let color = match (accent, hover && m.down, hover) {
         (true, true, _) => ACCENT_DOWN,

@@ -56,11 +56,13 @@ pub struct Start {
     long: LongPress,
     /// The soft keyboard was asked to show (it follows the name field).
     keyboard: bool,
+    /// The compact preset list is open.
+    menu: bool,
 }
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, menu: false }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -147,6 +149,8 @@ pub const NAME_MAX: usize = 12;
 /// Preset blocks per line, at most: a block is at least `BLOCK_MIN` units wide (the 1280x720 mock-up has 8).
 const PER_LINE_MAX: usize = 8;
 const BLOCK_MIN: f32 = 145.0;
+/// Below this many preset blocks per line (a phone held upright) the presets become one drop-down.
+const COMPACT_BELOW: usize = 3;
 /// Narrowest slider column, in units, and the gap between columns.
 const SLIDER_MIN: f32 = 284.0;
 const COL_GAP: f32 = 32.0;
@@ -216,6 +220,8 @@ fn content_w(w: f32, u: f32) -> f32 {
 /// metronome; only when even that does not fit does everything shrink (`start_unit`).
 pub struct Flow {
     pub per_line: usize,
+    /// The presets are one drop-down with "+", "set" and "×" beside it, not blocks.
+    pub compact: bool,
     /// Top of the "Game settings" header.
     pub hdr_y: f32,
     /// The type is above the clef, not beside it.
@@ -238,7 +244,9 @@ pub struct Flow {
 pub fn flow(cw: f32, presets: usize, free_h: f32, block_h: f32) -> Flow {
     let cw = cw.max(0.0);
     let per_line = (((cw + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
-    let hdr_y = 100.0 + (block_h + 8.0) * preset_lines(presets, per_line) as f32;
+    let compact = per_line < COMPACT_BELOW;
+    let lines = if compact { 1 } else { preset_lines(presets, per_line) };
+    let hdr_y = 100.0 + (block_h + 8.0) * lines as f32;
     let stacked = cw < 652.0;
     let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
@@ -251,7 +259,7 @@ pub fn flow(cw: f32, presets: usize, free_h: f32, block_h: f32) -> Flow {
     let band_h = (free_h - (min_h - BAND_MIN)).clamp(BAND_MIN, BAND_MAX);
     let slider_y = band_y + band_h + 8.0;
     Flow {
-        per_line, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
+        per_line, compact, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
         notes_y, band_y, band_h, slider_y, wide, min_h, metro_open: slider_y + 90.0 * rows,
     }
 }
@@ -385,6 +393,21 @@ fn scroll_to_show(offset: f32, top: f32, bottom: f32, h: f32, margin: f32) -> f3
     }
 }
 
+/// "set" (`set`) or "×" on a preset. A count that failed (logged) refuses the action rather than risk deleting
+/// games unconfirmed.
+fn preset_action(st: &mut Start, db: &Db, p: &Preset, set: bool) {
+    if set && p.settings.same_game(&st.settings) {
+        return;
+    }
+    match (db.preset_games(p.id), set) {
+        (Some(0), true) => st.overwrite(db, p.id),
+        (Some(0), false) => st.delete(db, p.id),
+        (Some(games), true) => st.confirm = Some(Confirm::Overwrite { id: p.id, games }),
+        (Some(games), false) => st.confirm = Some(Confirm::Delete { id: p.id, games }),
+        (None, _) => {}
+    }
+}
+
 /// A preset: name, hint ("21 notes · Stream" or "modified"), "×" and "set".
 fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> Option<BlockClick> {
     let sw = strip_w(u);
@@ -437,8 +460,14 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let (w, h) = (screen_width(), screen_height());
     let presets = db.presets();
     let u = start_unit(w, h, presets.len()).max(1e-3);
-    // What holds the keyboard is decided once, before anything is drawn (see `key_action`).
+    let fl = flow(content_w(w, u), presets.len(), h / u, block_h(u));
+    // The list was open at the start of the frame; a window that grew wide again has no list to show.
+    let listing = st.menu && fl.compact;
+    st.menu = listing;
+    // What holds the keyboard is decided once, before anything is drawn (see `key_action`). An open list takes
+    // Enter and Escape like a dialog.
     let open = match (&st.sound, &st.confirm, &st.editing, &st.drag) {
+        _ if listing => Open::Dialog,
         (Some(_), _, _, _) | (_, Some(_), _, _) => Open::Dialog,
         (_, _, Some(_), _) => Open::Field,
         (_, _, _, Some(_)) => Open::Drag,
@@ -455,7 +484,6 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         Some(KeyAction::CancelName) => st.editing = None,
         _ => {}
     }
-    let fl = flow(content_w(w, u), presets.len(), h / u, block_h(u));
     let cw = content_w(w, u) * u;
     // A touch screen scrolls what does not fit (a desktop window always fits it: `start_unit`). Under a dialog
     // the screen stays where it is; the camera shows the part of the screen the scroll has reached.
@@ -500,7 +528,41 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let now = crate::now_ms();
     let held = crate::platform::touch() && st.long.held(m.down, m.pos, now, 8.0 * crate::platform::density());
     let mut field = None;
-    for (i, p) in presets.iter().enumerate() {
+    // Compact: the drop-down, then "+", "set" and "×" (they act on the selected preset), or the name field over all.
+    let bar = Rect::new(x0, 100.0 * u, cw, bh * u);
+    let (btn_w, btn_gap) = ((40.0 * u).max(touch_min()), 8.0 * u);
+    let btn = |i: usize| Rect::new(bar.right() - (3 - i) as f32 * (btn_w + btn_gap) + btn_gap, bar.y, btn_w, bar.h);
+    let menu = Rect::new(bar.x, bar.y, btn(0).x - btn_gap - bar.x, bar.h);
+    let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
+    if fl.compact && st.editing.is_some() {
+        field = Some(bar);
+    } else if fl.compact {
+        let label = match chosen {
+            Some(p) if current == Some(p.id) => p.name.clone(),
+            Some(p) => format!("{} · {}", p.name, tr.modified),
+            None => tr.no_preset.to_owned(),
+        };
+        if dropdown_button(f, m, menu, &fit(&f.bold, &label, 18.0 * u, menu.w - 40.0 * u), u) && !presets.is_empty() {
+            (st.menu, st.last_click) = (true, chosen.map(|p| (p.id, now)));
+        }
+        if held && menu.contains(m.press) && let Some(p) = chosen {
+            st.edit(Some(p.id), p.name.clone());
+        }
+        let enabled = [presets.len() < MAX_PRESETS, chosen.is_some_and(|p| !p.settings.same_game(&st.settings)), chosen.is_some()];
+        for (i, (label, fs)) in [("+", 26.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
+            let r = btn(i);
+            let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
+            if !enabled[i] {
+                draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.6, ..SURFACE });
+            }
+            match (hit, i, chosen) {
+                (true, 0, _) => st.edit(None, String::new()),
+                (true, k, Some(p)) => preset_action(st, db, p, k == 1),
+                _ => {}
+            }
+        }
+    }
+    for (i, p) in presets.iter().enumerate().filter(|_| !fl.compact) {
         let r = slot(i);
         if st.editing.as_ref().is_some_and(|ed| ed.target == Some(p.id)) {
             field = Some(r);
@@ -521,21 +583,12 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
                     st.last_click = Some((p.id, now));
                 }
             }
-            // A count that failed (logged) refuses the action rather than risk deleting games unconfirmed.
-            Some(BlockClick::Set) if !p.settings.same_game(&st.settings) => match db.preset_games(p.id) {
-                Some(0) => st.overwrite(db, p.id),
-                Some(games) => st.confirm = Some(Confirm::Overwrite { id: p.id, games }),
-                None => {}
-            },
-            Some(BlockClick::Delete) => match db.preset_games(p.id) {
-                Some(0) => st.delete(db, p.id),
-                Some(games) => st.confirm = Some(Confirm::Delete { id: p.id, games }),
-                None => {}
-            },
-            _ => {}
+            Some(BlockClick::Set) => preset_action(st, db, p, true),
+            Some(BlockClick::Delete) => preset_action(st, db, p, false),
+            None => {}
         }
     }
-    if presets.len() < MAX_PRESETS {
+    if presets.len() < MAX_PRESETS && !fl.compact {
         let r = slot(presets.len());
         if st.editing.as_ref().is_some_and(|ed| ed.target.is_none()) {
             field = Some(r);
@@ -677,6 +730,28 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         // The finished game may set a new record.
         st.best = None;
         next = Some(start_game(db, st.settings, current));
+    }
+
+    // The open preset list covers what is under it, so it comes last.
+    if listing {
+        let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+        let at = presets.iter().position(|p| Some(p.id) == st.selected).unwrap_or(usize::MAX);
+        let bounds = Rect::new(0.0, st.scroll.offset, w, h);
+        match dropdown_list(f, Mouse::now(), menu, &names, at, bounds, crate::platform::escape_pressed(), u) {
+            Some(Choice::Pick(i)) => {
+                (st.settings, st.selected, st.menu) = (presets[i].settings, Some(presets[i].id), false);
+            }
+            Some(Choice::Close) => {
+                st.menu = false;
+                // The second click of a double click on the button renames the preset, as on a block.
+                let live = Mouse::now();
+                if let Some(p) = chosen.filter(|p| !crate::platform::touch() && live.released && menu.contains(live.pos) && is_double_click(st.last_click, p.id, now)) {
+                    st.edit(Some(p.id), p.name.clone());
+                    st.last_click = None;
+                }
+            }
+            None => {}
+        }
     }
 
     // Dialogs are drawn on the window, not on the scrolled screen.
@@ -835,8 +910,19 @@ mod tests {
         assert_eq!(flow(1232.0, 9, 10_000.0, BLOCK_H).band_h, BAND_MAX);
         assert_eq!(flow(1232.0, 9, 0.0, BLOCK_H).band_h, BAND_MIN);
         // More width never needs more height.
-        let heights: Vec<f32> = (300..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0, BLOCK_H).min_h).collect();
+        let heights: Vec<f32> = (470..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0, BLOCK_H).min_h).collect();
         assert!(heights.windows(2).all(|p| p[1] <= p[0]));
+    }
+
+    #[test]
+    fn a_phone_width_gets_one_preset_drop_down() {
+        // 3 blocks fit from 455 units; below, one line holds the drop-down however many presets there are.
+        assert!(!flow(455.0, 16, 2000.0, BLOCK_H).compact);
+        for cw in [454.0, 312.0, 100.0] {
+            let (one, many) = (flow(cw, 1, 2000.0, BLOCK_H), flow(cw, 16, 2000.0, BLOCK_H));
+            assert!(one.compact && many.compact && many.hdr_y == one.hdr_y, "{cw}");
+        }
+        assert_eq!(flow(312.0, 16, 2000.0, BLOCK_H).hdr_y, 100.0 + BLOCK_H + 8.0);
     }
 
     #[test]
