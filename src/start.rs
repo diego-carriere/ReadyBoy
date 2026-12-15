@@ -430,6 +430,8 @@ fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u
     };
     text(&f.regular, &fit(&f.regular, &hint, 12.0 * u, room), body.x + 8.0 * u, body.y + body.h * 0.72, 12.0 * u, dim);
     let lit = |c: Rect| if c.contains(m.pos) { fg } else { dim };
+    tint(del, TINT_DEL, del.contains(m.pos));
+    tint(set, TINT_SET, set.contains(m.pos));
     centered(&f.bold, "×", del, 16.0 * u, lit(del));
     centered(&f.regular, tr.set, set, 12.0 * u, lit(set));
     if m.clicked(del) {
@@ -552,6 +554,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         for (i, (label, fs)) in [("+", 26.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
             let r = btn(i);
             let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
+            tint(r, [TINT_ADD, TINT_SET, TINT_DEL][i], enabled[i] && r.contains(m.pos));
             if !enabled[i] {
                 draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.6, ..SURFACE });
             }
@@ -594,6 +597,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             field = Some(r);
         } else {
             draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
+            tint(r, TINT_ADD, r.contains(m.pos));
             centered(&f.bold, "+", r, 26.0 * u, TEXT);
             if m.clicked(r) {
                 st.edit(None, String::new());
