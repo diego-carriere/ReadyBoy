@@ -61,7 +61,7 @@ fn window_conf() -> Conf {
 }
 
 /// Game screen geometry in pixels: the header and the staff band (one sheet of paper) and the row of seven note
-/// buttons, which has no room when a MIDI keyboard answers instead.
+/// buttons, which has no room when a MIDI keyboard answers instead. The three sit together, centred in height.
 struct GameLayout {
     top: Rect,
     band: Rect,
@@ -73,22 +73,28 @@ struct GameLayout {
 /// Height of the score and time line on the paper, in units.
 const HEADER_H: f32 = 32.0;
 
+/// Width of the note stream a game always shows, in staff units: the start bar and three notes ahead, as a 16:9
+/// window does. A narrower window shrinks the staff to keep it, a wider one has room to spare.
+const LOOKAHEAD: f32 = START_X + 3.3 * SPACING;
+
 fn game_layout(w: f32, h: f32, both: bool, buttons: bool) -> GameLayout {
-    let u = unit(w, h);
+    let u = unit(w, h, PLAY_MIN_W);
     let (m, gap) = (18.0 * u, 9.0 * u);
-    let top = Rect::new(m, m, (w - 2.0 * m).max(0.0), HEADER_H * u);
     let kw = (w - 2.0 * m).max(0.0);
     let kh = if buttons { (0.16 * h).min(0.75 * kw / 7.0) } else { 0.0 };
-    let keys = Rect::new(m, (h - m - kh).max(0.0), kw, kh);
-    let bottom = if buttons { keys.y - gap } else { keys.y };
-    let band = Rect::new(m, top.bottom(), kw, (bottom - top.bottom()).max(1.0));
-    // Capped so that a narrow window still shows the start bar and two notes.
-    let ratio = (band.h / if both { 200.0 } else { 100.0 }).min(w / (START_X + 2.0 * SPACING));
+    let below = if buttons { gap + kh } else { 0.0 };
+    let (units, head) = (if both { 200.0 } else { 100.0 }, HEADER_H * u);
+    // The staff takes the height or the width, whichever runs out first; the rest is dark space above and below.
+    let ratio = ((h - 2.0 * m - head - below).max(1.0) / units).min(kw / LOOKAHEAD);
+    let top = Rect::new(m, ((h - head - units * ratio - below) / 2.0).max(0.0), kw, head);
+    let band = Rect::new(m, top.bottom(), kw, units * ratio);
+    let keys = Rect::new(m, band.bottom() + if buttons { gap } else { 0.0 }, kw, kh);
     GameLayout { top, band, keys, ratio }
 }
 
 /// Page screen geometry in pixels: the header and the page (one sheet of paper, centred) and, unless a MIDI
-/// keyboard answers, the column of note buttons.
+/// keyboard answers, the note buttons: a column on the right, or a row under the sheet, whichever gives the
+/// bigger page.
 struct PageLayout {
     top: Rect,
     page: Rect,
@@ -97,24 +103,34 @@ struct PageLayout {
     free: Rect,
     /// Pixels per staff unit.
     ratio: f32,
+    /// The buttons are a row under the sheet, not a column beside it.
+    row: bool,
 }
 
 fn page_layout(w: f32, h: f32, clef: usize, buttons: bool) -> PageLayout {
-    let u = unit(w, h);
-    let m = 18.0 * u;
-    let ih = (h - 2.0 * m).max(0.0);
-    let kw = if buttons { 130.0 * u } else { 0.0 };
-    let keys = Rect::new((w - m - kw).max(0.0), m, kw, ih);
-    let right = if buttons { keys.x - m } else { w - m };
-    let free = Rect::new(m, m, (right - m).max(0.0), ih);
+    let column = page_fit(w, h, clef, buttons, false);
+    let row = page_fit(w, h, clef, buttons, true);
+    if buttons && row.ratio > column.ratio { row } else { column }
+}
+
+fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool) -> PageLayout {
+    let u = unit(w, h, PLAY_MIN_W);
+    let (m, gap) = (18.0 * u, 9.0 * u);
+    let (iw, ih) = ((w - 2.0 * m).max(0.0), (h - 2.0 * m).max(0.0));
     let (hdr, pad) = (HEADER_H * u, 2.0 * page::PAD);
+    // `below` is the height the row of buttons takes under the sheet.
+    let (kw, kh) = (if buttons && !row { 130.0 * u } else { 0.0 }, if buttons && row { (0.16 * h).min(0.75 * iw / 7.0) } else { 0.0 });
+    let below = if row && buttons { gap + kh } else { 0.0 };
+    let free = Rect::new(m, m, (iw - if kw > 0.0 { kw + m } else { 0.0 }).max(0.0), (ih - below).max(0.0));
     let ratio = (free.w / (page::PAGE_W + pad)).min((free.h - hdr) / (page::page_h(clef) + pad)).max(0.0);
     let (pw, ph, pad) = (page::PAGE_W * ratio, page::page_h(clef) * ratio, page::PAD * ratio);
-    let sheet_top = (free.y + (free.h - ph - 2.0 * pad - hdr) / 2.0).max(free.y);
+    let sheet_h = ph + 2.0 * pad + hdr;
+    let sheet_top = m + ((ih - sheet_h - below) / 2.0).max(0.0);
     let x = free.x + (free.w - pw) / 2.0;
     let top = Rect::new(x - pad, sheet_top, pw + 2.0 * pad, hdr);
     let page = Rect::new(x, top.bottom() + pad, pw, ph);
-    PageLayout { top, page, keys, free, ratio }
+    let keys = if row { Rect::new(m, sheet_top + sheet_h + gap, iw, kh) } else { Rect::new((w - m - kw).max(0.0), m, kw, ih) };
+    PageLayout { top, page, keys, free, ratio, row }
 }
 
 /// Legible page: 10 px between staff lines (7 units).
@@ -245,7 +261,7 @@ fn start_game(db: &Db, s: Settings, preset: Option<i64>) -> Screen {
 
 /// Width of the note stream in staff units; `max` also drops a NaN from a zero-size window.
 fn view_w(l: &GameLayout) -> f32 {
-    (l.band.w / l.ratio).max(START_X + 2.0 * SPACING)
+    (l.band.w / l.ratio).max(LOOKAHEAD)
 }
 
 /// Delay before the mouse can answer: the double-click on GO must not hit a note button underneath.
@@ -343,7 +359,7 @@ fn draw_star(cx: f32, cy: f32, rad: f32, color: Color) {
 /// Header (title, Home), the tab bar once there are several tabs, then the current tab.
 fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
-    let (u, f) = (unit(w, h), &a.fonts);
+    let (u, f) = (unit(w, h, STATS_MIN_W), &a.fonts);
     let (pad, head_h) = (24.0 * u, 64.0 * u);
     let bar = Rect::new(pad, head_h + pad, w - 2.0 * pad, 40.0 * u);
     let top = if STATS_TABS.len() > 1 { bar.bottom() + pad } else { head_h + pad };
@@ -368,7 +384,7 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
 
 /// The games, newest first, scrolled with the wheel.
 fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
-    let (u, f) = (unit(screen_width(), screen_height()), &a.fonts);
+    let (u, f) = (unit(screen_width(), screen_height(), STATS_MIN_W), &a.fonts);
     let (pad, row_h, fs) = (24.0 * u, 44.0 * u, 18.0 * u);
     let unavailable = hist.rows.is_none();
     let rows = hist.rows.as_deref().unwrap_or_default();
@@ -539,7 +555,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
     if g.tick(pos, now_ms()) {
         record(db, g, preset, true);
     }
-    let u = unit(w, h);
+    let u = unit(w, h, PLAY_MIN_W);
     let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
     let (score, time) = (g.score.to_string(), remaining_label(remaining));
     header(&a.fonts, l.top, (tr.score, &score), (tr.time, &time), "0:00", time_bar_alarm(remaining), u);
@@ -586,7 +602,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         }
     }
     let (w, h) = (screen_width(), screen_height());
-    let (u, l, f) = (unit(w, h), page_layout(w, h, g.settings.clef, !remote.piano), &a.fonts);
+    let (u, l, f) = (unit(w, h, PLAY_MIN_W), page_layout(w, h, g.settings.clef, !remote.piano), &a.fonts);
     let done = g.finished();
     let m = if mouse_enabled(done, g.elapsed_ms(now)) { Mouse::now() } else { Mouse::NONE };
     let (notes, time) = (format!("{}/{}", g.cursor, g.total()), chrono_label(g.elapsed_ms(now)));
@@ -598,7 +614,11 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
     let keyboard = remote.played.filter(|_| !done).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     let bh = l.keys.h / 7.0;
     for (k, name) in SOLFEGE.iter().enumerate() {
-        let r = Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0));
+        let r = if l.row {
+            cells(l.keys, 7, 8.0 * u).nth(k).unwrap_or_default()
+        } else {
+            Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0))
+        };
         let lit = !done && is_key_down(NOTE_KEYS[k]);
         if !remote.piano && note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
@@ -713,9 +733,29 @@ mod tests {
                 let l = game_layout(w, h, both, buttons);
                 assert!(buttons || l.keys.h == 0.0);
                 for r in [l.top, l.band, l.keys].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5); }
-                assert!(view_w(&l).is_finite() && view_w(&l) >= START_X + 2.0 * SPACING - 1e-3);
+                assert!(view_w(&l).is_finite() && view_w(&l) >= LOOKAHEAD - 1e-3);
             }
         }
+    }
+
+    #[test]
+    fn game_layout_keeps_16_9_and_centres_a_tall_window() {
+        // The 16:9 sizes are what the single scaled layout gave: the band fills the height between the buttons.
+        for (w, h) in [(1280.0, 720.0), (1366.0, 768.0), (1920.0, 1080.0)] {
+            let l = game_layout(w, h, false, true);
+            let u = h / 720.0;
+            assert!((l.top.y - 18.0 * u).abs() < 0.01 && (l.keys.bottom() - (h - 18.0 * u)).abs() < 0.01, "{w}x{h}");
+            assert!((view_w(&l) - 235.7).abs() < 0.2, "{w}x{h}: {}", view_w(&l));
+        }
+        // A half screen keeps the same look-ahead, so the staff is smaller than the height allows, and the
+        // header, staff and buttons sit together in the middle.
+        let l = game_layout(960.0, 1080.0, false, true);
+        assert!((view_w(&l) - 906.0 / l.ratio).abs() < 0.01 && view_w(&l) < 236.0);
+        let (above, below) = (l.top.y, 1080.0 - l.keys.bottom());
+        assert!(above > 100.0 && (above - below).abs() < 0.01, "{above} {below}");
+        // Without the buttons the staff alone is centred.
+        let l = game_layout(960.0, 1080.0, false, false);
+        assert!((l.top.y - (1080.0 - l.band.bottom())).abs() < 0.01);
     }
 
     #[test]
@@ -727,9 +767,24 @@ mod tests {
                 assert!((l.page.w - page::PAGE_W * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef) * l.ratio).abs() < 0.01);
                 for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
                 // The header sits on the page's paper, and the sheet stays clear of the buttons.
-                assert!(w < 1.0 || (l.top.bottom() <= l.page.y + 0.5 && l.page.right() <= l.keys.x + 0.5 && l.top.y >= l.free.y - 0.5));
+                let clear = if l.row { l.page.bottom() + page::PAD * l.ratio <= l.keys.y + 0.5 } else { l.page.right() <= l.keys.x + 0.5 };
+                assert!(w < 1.0 || (l.top.bottom() <= l.page.y + 0.5 && clear && l.top.y >= l.free.y - 0.5), "{w}x{h} {clef}");
+                assert!(buttons || !l.row);
             }
         }
+    }
+
+    #[test]
+    fn page_buttons_go_where_the_page_is_bigger() {
+        for clef in 0..3 {
+            // 16:9: a column beside the sheet, as before.
+            assert!(!page_layout(1280.0, 720.0, clef, true).row, "{clef}");
+            assert!(!page_layout(1920.0, 1080.0, clef, true).row, "{clef}");
+        }
+        // A half screen: the row under the sheet gives a bigger page than a column squeezing it.
+        let l = page_layout(960.0, 1080.0, 0, true);
+        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, true, false).ratio);
+        assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, false).row);
     }
 
     #[test]

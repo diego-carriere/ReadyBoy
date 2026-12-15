@@ -12,7 +12,7 @@ use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 
 use crate::game::{SOLFEGE, note_name};
-use crate::ui::{BG, Fonts, TEXT, TEXT_DIM, centered, text, text_width, unit};
+use crate::ui::{BG, Fonts, PLAY_MIN_W, TEXT, TEXT_DIM, centered, text, text_width, unit};
 use crate::voice::{CHUNK, NAMES, SpeechEngine, Voice, VoiceState, rms, write_wav};
 use crate::{Assets, DUCK, ENGINE};
 
@@ -77,7 +77,7 @@ impl Rec {
             self.pcm.extend(c);
         }
         let (w, h) = (screen_width(), screen_height());
-        let u = unit(w, h);
+        let u = unit(w, h, PLAY_MIN_W);
         draw_rectangle(0.0, 0.0, w, h, BG);
         let fs = 160.0 * u;
         centered(&f.bold, big, Rect::new(0.0, 0.0, w, 0.7 * h), fs, TEXT);

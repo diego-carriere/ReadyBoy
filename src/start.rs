@@ -137,8 +137,20 @@ pub fn duration_index(ms: i32) -> usize {
 
 /// Longest preset name, in characters.
 pub const NAME_MAX: usize = 12;
-/// Preset blocks per line of the presets row.
-pub const PER_LINE: usize = 8;
+/// Preset blocks per line, at most: a block is at least `BLOCK_MIN` units wide (the 1280x720 mock-up has 8).
+const PER_LINE_MAX: usize = 8;
+const BLOCK_MIN: f32 = 145.0;
+/// Narrowest slider column, in units, and the gap between columns.
+const SLIDER_MIN: f32 = 284.0;
+const COL_GAP: f32 = 32.0;
+/// Widest content and the margin either side of it, in units.
+const CONTENT_MAX: f32 = 1232.0;
+const MARGIN: f32 = 24.0;
+/// Narrowest window, in units, the screen can still arrange: best score and GO fit on one row.
+const START_MIN_W: f32 = 680.0;
+/// Height of the notes band, in units: at least the height that fits a clef, at most the mock-up's with one line of presets.
+const BAND_MIN: f32 = 158.0;
+const BAND_MAX: f32 = 260.0;
 /// Two clicks on the same preset within this time rename it.
 pub const DOUBLE_CLICK_MS: f64 = 400.0;
 
@@ -175,9 +187,81 @@ pub fn check_name(text: &str, presets: &[Preset], target: Option<i64>) -> Result
 }
 
 /// Lines the presets row needs: the presets, then the "+" block while there is room for another.
-pub fn preset_lines(presets: usize) -> usize {
+pub fn preset_lines(presets: usize, per_line: usize) -> usize {
     let slots = if presets < MAX_PRESETS { presets + 1 } else { presets };
-    slots.div_ceil(PER_LINE).clamp(1, 2)
+    slots.div_ceil(per_line.max(1)).max(1)
+}
+
+/// Content width in pixels' units: the window's, less the margins, up to `CONTENT_MAX`.
+fn content_w(w: f32, u: f32) -> f32 {
+    (w / u - 2.0 * MARGIN).clamp(0.0, CONTENT_MAX)
+}
+
+/// How the start screen is arranged for a content width, in units (the 1280x720 mock-up is 1232 wide). A narrower
+/// window first gets fewer presets and sliders per row, the type above the clef, the best score and GO under the
+/// metronome; only when even that does not fit does everything shrink (`start_unit`).
+pub struct Flow {
+    pub per_line: usize,
+    /// Top of the "Game settings" header.
+    pub hdr_y: f32,
+    /// The type is above the clef, not beside it.
+    pub stacked: bool,
+    /// Slider columns, and the width of one.
+    pub cols: usize,
+    pub colw: f32,
+    pub notes_y: f32,
+    pub band_y: f32,
+    pub band_h: f32,
+    pub slider_y: f32,
+    /// The metronome, the best score and GO share one row.
+    pub wide: bool,
+    /// Height the screen needs with the section open, the three sliders and the notes band at `BAND_MIN`.
+    pub min_h: f32,
+    metro_open: f32,
+}
+
+/// `free_h` is the window's height in units: what the section does not need goes to the notes band.
+pub fn flow(cw: f32, presets: usize, free_h: f32) -> Flow {
+    let cw = cw.max(0.0);
+    let per_line = (((cw + 10.0) / (BLOCK_MIN + 10.0)).floor() as usize).clamp(1, PER_LINE_MAX);
+    let hdr_y = 100.0 + 54.0 * preset_lines(presets, per_line) as f32;
+    let stacked = cw < 652.0;
+    let notes_y = hdr_y + 32.0 + if stacked { 176.0 } else { 88.0 };
+    let band_y = notes_y + 22.0;
+    let cols = (((cw + COL_GAP) / (SLIDER_MIN + COL_GAP)).floor() as usize).clamp(1, 4);
+    let rows = 3_usize.div_ceil(cols) as f32;
+    let wide = cw >= 960.0;
+    // Under the band: a gap, the slider rows, then the metronome with GO beside it or under it, and the margin.
+    let tail = 8.0 + 90.0 * rows + if wide { 4.0 + 62.0 } else { 78.0 + 62.0 } + 48.0;
+    let min_h = band_y + BAND_MIN + tail;
+    let band_h = (free_h - (min_h - BAND_MIN)).clamp(BAND_MIN, BAND_MAX);
+    let slider_y = band_y + band_h + 8.0;
+    Flow {
+        per_line, hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
+        notes_y, band_y, band_h, slider_y, wide, min_h, metro_open: slider_y + 90.0 * rows,
+    }
+}
+
+impl Flow {
+    /// Tops of the metronome slider and of GO (with the best score): the closed section lifts both under its header.
+    pub fn go_row(&self, open: bool) -> (f32, f32) {
+        let metro = if open { self.metro_open } else { self.hdr_y + 44.0 };
+        (metro, metro + if self.wide { 4.0 } else { 78.0 })
+    }
+}
+
+/// The interface scale of the start screen: the height's (`unit`), brought down just enough that the arrangement
+/// for the width that is left fits the height.
+pub fn start_unit(w: f32, h: f32, presets: usize) -> f32 {
+    let mut u = (h / 720.0).min(w / START_MIN_W);
+    // A smaller scale leaves more units of width: as many columns and no taller a screen, so this ends.
+    for _ in 0..400 {
+        if u <= 0.0 || flow(content_w(w, u), presets, 0.0).min_h * u <= h + 0.5 {
+            break;
+        }
+        u *= 0.98;
+    }
+    u
 }
 
 /// The selected preset when the settings are still its game; their games then count for it.
@@ -314,7 +398,8 @@ fn name_field(f: &Fonts, r: Rect, text_: &str, taken: bool, tr: &Tr, u: f32) {
 
 pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&VoiceState>) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
-    let u = unit(w, h);
+    let presets = db.presets();
+    let u = start_unit(w, h, presets.len()).max(1e-3);
     // What holds the keyboard is decided once, before anything is drawn (see `key_action`).
     let open = match (&st.sound, &st.confirm, &st.editing, &st.drag) {
         (Some(_), _, _, _) | (_, Some(_), _, _) => Open::Dialog,
@@ -334,7 +419,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         _ => {}
     }
     let m = if matches!(open, Open::Dialog | Open::Field) { Mouse::NONE } else { Mouse::now() };
-    let cw = (w - 48.0 * u).min(1232.0 * u);
+    let fl = flow(content_w(w, u), presets.len(), h / u);
+    let cw = content_w(w, u) * u;
     let x0 = (w - cw) / 2.0;
     let row = |y: f32, rh: f32| Rect::new(x0, y * u, cw, rh * u);
     let mut next = None;
@@ -359,10 +445,9 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let label = |x: f32, y: f32, s: &str| text(&f.regular, &s.to_uppercase(), x, (y + 11.0) * u, 14.0 * u, TEXT_DIM);
 
     label(x0, 80.0, tr.presets);
-    let presets = db.presets();
-    let e = if preset_lines(presets.len()) == 2 { 54.0 } else { 0.0 };
-    let (gap, bw) = (10.0 * u, (cw - (PER_LINE - 1) as f32 * 10.0 * u) / PER_LINE as f32);
-    let slot = |i: usize| Rect::new(x0 + (i % PER_LINE) as f32 * (bw + gap), (100.0 + 54.0 * (i / PER_LINE) as f32) * u, bw, 46.0 * u);
+    let per_line = fl.per_line;
+    let (gap, bw) = (10.0 * u, (cw - (per_line - 1) as f32 * 10.0 * u) / per_line as f32);
+    let slot = |i: usize| Rect::new(x0 + (i % per_line) as f32 * (bw + gap), (100.0 + 54.0 * (i / per_line) as f32) * u, bw, 46.0 * u);
     let current = active(st.selected, &presets, &st.settings);
     let now = crate::now_ms();
     let mut field = None;
@@ -437,8 +522,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
     }
 
-    // The "Game settings" header; what follows it is shifted down by `d` units.
-    let hdr = Rect::new(x0, (154.0 + e) * u, cw, 28.0 * u);
+    // The "Game settings" header.
+    let hdr = Rect::new(x0, fl.hdr_y * u, cw, 28.0 * u);
     let hover = hdr.contains(m.pos);
     draw_rectangle(hdr.x, hdr.y, hdr.w, hdr.h, if hover { BUTTON } else { SURFACE });
     let (cy, fg) = (hdr.y + hdr.h / 2.0, if hover { TEXT } else { TEXT_DIM });
@@ -453,28 +538,29 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     if m.clicked(hdr) && st.drag.is_none() {
         st.open = !st.open;
     }
-    let d = e + 32.0;
     let page = st.settings.kind == PAGE;
-    let colw = (cw - 3.0 * 32.0 * u) / 4.0;
-    let col = |i: f32, y: f32| Rect::new(x0 + i * (colw + 32.0 * u), y * u, colw, 70.0 * u);
+    // Slider `i` of the section goes left to right, then down.
+    let cell = |i: usize| Rect::new(x0 + (i % fl.cols) as f32 * (fl.colw + COL_GAP) * u, (fl.slider_y + 90.0 * (i / fl.cols) as f32) * u, fl.colw * u, 70.0 * u);
     if st.open {
-        let tw = (cw - 32.0 * u) / 3.0;
-        let clef_x = x0 + tw + 32.0 * u;
-        label(x0, 154.0 + d, tr.kind_label);
-        label(clef_x, 154.0 + d, tr.clef_label);
-        segmented(f, m, Rect::new(x0, (174.0 + d) * u, tw, 60.0 * u), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
+        let s0 = fl.hdr_y + 32.0;
+        // Type beside the clef, or above it when the window is too narrow for both.
+        let tw = if fl.stacked { cw } else { (cw - 32.0 * u) / 3.0 };
+        let (clef_x, clef_y, clef_w) = if fl.stacked { (x0, s0 + 88.0, cw) } else { (x0 + tw + 32.0 * u, s0, cw - tw - 32.0 * u) };
+        label(x0, s0, tr.kind_label);
+        label(clef_x, clef_y, tr.clef_label);
+        segmented(f, m, Rect::new(x0, (s0 + 20.0) * u, tw, 60.0 * u), &[("", tr.kinds[0]), ("", tr.kinds[1])], &mut st.settings.kind, u);
         let mut clef = st.settings.clef;
         let clefs = [("\u{1D11E}", tr.clefs[0]), ("\u{1D122}", tr.clefs[1]), ("\u{1D11E}\u{1D122}", tr.clefs[2])];
-        segmented(f, m, Rect::new(clef_x, (174.0 + d) * u, cw - tw - 32.0 * u, 60.0 * u), &clefs, &mut clef, u);
+        segmented(f, m, Rect::new(clef_x, (clef_y + 20.0) * u, clef_w, 60.0 * u), &clefs, &mut clef, u);
         if clef != st.settings.clef {
             st.settings = st.settings.with_clef(clef);
         }
 
         let count = st.settings.high - st.settings.low + 1;
-        label(x0, 242.0 + d, tr.notes_label);
+        label(x0, fl.notes_y, tr.notes_label);
         let lw = text_width(&f.regular, &tr.notes_label.to_uppercase(), 14.0 * u);
-        text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, (253.0 + d) * u, 14.0 * u, TEXT_DIM);
-        let band = row(264.0 + d, 508.0 - 264.0 - d);
+        text(&f.regular, &format!("— {count} {}", tr.notes_count), x0 + lw + 10.0 * u, (fl.notes_y + 11.0) * u, 14.0 * u, TEXT_DIM);
+        let band = row(fl.band_y, fl.band_h);
         let ratio = band.h * 0.9 / if st.settings.clef == 2 { 200.0 } else { 100.0 };
         if let Some((end, before)) = st.drag {
             if m.down {
@@ -493,12 +579,12 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
 
         let s = st.settings;
         let mut interval = usize::from(s.interval.clamp(1, 7)) - 1;
-        slider(f, m, col(0.0, 516.0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
+        slider(f, m, cell(0), tr.interval_label, interval_name(tr, s.interval), (tr.stepwise, tr.leaps), 7, &mut interval, u);
         let (mut duration, mut speed) = (duration_index(s.duration_ms), speed_index(s.max_speed));
         // A page does not scroll and has no clock: duration and speed are hidden and kept for stream.
         if !page {
-            slider(f, m, col(1.0, 516.0), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
-            slider(f, m, col(2.0, 516.0), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
+            slider(f, m, cell(1), tr.duration_label, &duration_label(s.duration_ms), ("30 s", "5 min"), 10, &mut duration, u);
+            slider(f, m, cell(2), tr.speed_label, tr.speeds[speed], (tr.speeds[0], tr.speeds[4]), 5, &mut speed, u);
         }
         st.settings = Settings { interval: interval as u8 + 1, duration_ms: (duration as i32 + 1) * 30_000, max_speed: SPEEDS[speed], ..st.settings };
     }
@@ -507,8 +593,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let presets = db.presets();
     let current = active(st.selected, &presets, &st.settings);
     // The metronome belongs to neither game type: it sits on the GO row, which rises under the header when closed.
-    let go_y = if st.open { 610.0 } else { 202.0 + e };
-    slider(f, m, col(0.0, go_y - 4.0), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
+    let (metro_y, go_y) = fl.go_row(st.open);
+    slider(f, m, Rect::new(x0, metro_y * u, fl.colw * u, 70.0 * u), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     let go = Rect::new(x0 + cw - 170.0 * u, go_y * u, 170.0 * u, 62.0 * u);
     let value = best_label(st.best(db, current));
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
@@ -630,8 +716,71 @@ mod tests {
     #[test]
     fn preset_line_count() {
         for (n, lines) in [(0, 1), (7, 1), (8, 2), (9, 2), (15, 2), (16, 2)] {
-            assert_eq!(preset_lines(n), lines, "{n} presets");
+            assert_eq!(preset_lines(n, 8), lines, "{n} presets");
         }
+        // Narrower rows: the same presets take more lines, and the "+" block only while there is room for it.
+        assert_eq!(preset_lines(9, 4), 3);
+        assert_eq!(preset_lines(15, 4), 4);
+        assert_eq!(preset_lines(16, 4), 4);
+        assert_eq!(preset_lines(0, 0), 1);
+    }
+
+    #[test]
+    fn the_mock_up_width_gives_the_mock_up_layout() {
+        for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 154.0, 212.0), (16, 208.0, 158.0)] {
+            let fl = flow(1232.0, n, 720.0);
+            assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (8, 4, true, false), "{n} presets");
+            assert_eq!((fl.hdr_y, fl.band_h, fl.slider_y), (hdr_y, band_h, hdr_y + 142.0 + band_h + 8.0), "{n} presets");
+            assert_eq!(fl.go_row(true), (fl.slider_y + 90.0, fl.slider_y + 94.0));
+            // With one line of presets the closed section's GO row is where the old layout put it.
+            assert_eq!(fl.go_row(false).1, fl.hdr_y + 48.0);
+        }
+        assert_eq!(flow(1232.0, 9, 720.0).go_row(true), (606.0, 610.0));
+        assert_eq!(flow(1232.0, 9, 720.0).min_h, 720.0);
+    }
+
+    #[test]
+    fn a_narrower_content_rearranges_before_anything_shrinks() {
+        // Half screen at the height's scale (1.18): 760 units of content.
+        let fl = flow(760.0 - 0.0, 9, 1080.0 / 1.18);
+        assert_eq!((fl.per_line, fl.cols, fl.wide, fl.stacked), (4, 2, false, false));
+        // Narrower: the type goes above the clef, one slider per row.
+        let fl = flow(560.0, 9, 2000.0);
+        assert_eq!((fl.per_line, fl.cols, fl.stacked), (3, 1, true));
+        assert_eq!(fl.go_row(true).1, fl.go_row(true).0 + 78.0);
+        // The notes band takes what the rest leaves, within its bounds.
+        assert_eq!(flow(1232.0, 9, 10_000.0).band_h, BAND_MAX);
+        assert_eq!(flow(1232.0, 9, 0.0).band_h, BAND_MIN);
+        // More width never needs more height.
+        let heights: Vec<f32> = (300..=1232).step_by(4).map(|cw| flow(cw as f32, 12, 0.0).min_h).collect();
+        assert!(heights.windows(2).all(|p| p[1] <= p[0]));
+    }
+
+    #[test]
+    fn the_start_scale_follows_the_height_while_the_arrangement_fits() {
+        for (w, h) in [(1280.0, 720.0), (1366.0, 768.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            assert!((start_unit(w, h, 9) - h / 720.0).abs() < 1e-4, "{w}x{h}");
+        }
+        // A half screen (tall and narrow) rearranges instead of scaling by 960/1280 = 0.75.
+        let u = start_unit(960.0, 1080.0, 9);
+        assert!(u > 1.1 && u < 1.5, "{u}");
+        let fl = flow(content_w(960.0, u), 9, 1080.0 / u);
+        assert_eq!((fl.per_line, fl.cols, fl.wide), (5, 2, false));
+    }
+
+    #[test]
+    fn the_start_screen_always_fits_its_window() {
+        for (w, h) in [(1.0, 1.0), (320.0, 200.0), (600.0, 1080.0), (800.0, 600.0), (960.0, 1080.0), (1280.0, 960.0), (1280.0, 720.0), (3840.0, 400.0), (800.0, 2000.0), (3840.0, 2160.0)] {
+            for presets in [0, 1, 7, 8, 9, 15, 16] {
+                let u = start_unit(w, h, presets);
+                assert!(u.is_finite() && u > 0.0, "{w}x{h} {presets}: {u}");
+                let fl = flow(content_w(w, u), presets, h / u);
+                assert!(fl.min_h * u <= h + 0.5, "{w}x{h} {presets}: {} * {u}", fl.min_h);
+                // The sliders and the buttons stay inside the width.
+                assert!(fl.colw > 0.0 && fl.per_line >= 1 && fl.band_h >= BAND_MIN);
+            }
+        }
+        assert_eq!(start_unit(0.0, 0.0, 9), 0.0);
     }
 
     #[test]

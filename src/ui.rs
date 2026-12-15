@@ -37,9 +37,16 @@ pub struct Fonts {
     pub music: Font,
 }
 
-/// Interface scale: 1.0 is the size of the mock-ups (1280x720).
-pub fn unit(w: f32, h: f32) -> f32 {
-    (w / 1280.0).min(h / 720.0)
+/// Narrowest window, in units, a game screen lays out in (the end-of-game panel is 480 wide, plus margins).
+pub const PLAY_MIN_W: f32 = 528.0;
+/// Same for the Stats screen: its history rows need about this much.
+pub const STATS_MIN_W: f32 = 980.0;
+
+/// Interface scale: 1.0 is the size of the mock-ups (1280x720). It follows the height; the width only caps it,
+/// at `min_w` units, once the window is too narrow for the layout to fit by any other means. Screens change
+/// their arrangement with the width before they shrink (see `start::flow`, `game_layout`, `page_layout`).
+pub fn unit(w: f32, h: f32, min_w: f32) -> f32 {
+    (h / 720.0).min(w / min_w)
 }
 
 /// Mouse snapshot handed to widgets; `Mouse::NONE` makes a widget inert (it sits under a popup).
@@ -361,6 +368,16 @@ mod tests {
             assert!(contrast(fg, bg) >= min, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
         }
         assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn unit_follows_the_height_and_the_width_only_caps_it() {
+        assert_eq!(unit(1280.0, 720.0, PLAY_MIN_W), 1.0);
+        assert_eq!(unit(1920.0, 1080.0, PLAY_MIN_W), 1.5);
+        // A half screen is tall, not narrow: it keeps the height's scale instead of 960/1280.
+        assert_eq!(unit(960.0, 1080.0, PLAY_MIN_W), 1.5);
+        assert_eq!(unit(264.0, 720.0, PLAY_MIN_W), 0.5);
+        assert_eq!(unit(0.0, 0.0, PLAY_MIN_W), 0.0);
     }
 
     #[test]

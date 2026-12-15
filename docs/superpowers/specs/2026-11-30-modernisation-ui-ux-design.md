@@ -93,8 +93,8 @@ The values below come from the mockups. They are **starting values**: the builde
   - wrong answer: red note with its name and the duck, as today;
   - a note button lights up while it is held down, with the mouse as well as the keyboard.
 - **Score and time:** no time bar. One line on the paper, above the staff, in black: the score with the label "Score" on the left, the remaining time as `m:ss` (label "Time") on the right, which turns red in the last 10 seconds. The page game has the same line ("Notes" answered/total on the left, "Time" counting up on the right).
-- **Sizes:** everything follows the window size. The text size changes in steps (audit fix 3: round in steps of 8 px and pass the remainder as `font_scale`), with a readable minimum. The note buttons take the full width, so the "Big buttons" setting disappears. The virtual DPI of 65 mm and the millimetre layout algorithm (`layout()`) also disappear.
-- **Narrow window:** it stays playable. The visible width never goes below `START_X + 2·SPACING` units; if needed, the staff shrinks (code review, point 1).
+- **Sizes:** everything follows the window's height, and the layout changes with its width before anything shrinks (`2026-12-14-responsive-layout-design.md`, which supersedes the single scaled layout described here). The text size changes in steps (audit fix 3: round in steps of 8 px and pass the remainder as `font_scale`), with a readable minimum. The note buttons take the full width, so the "Big buttons" setting disappears. The virtual DPI of 65 mm and the millimetre layout algorithm (`layout()`) also disappear.
+- **Narrow window:** it stays playable. The visible width never goes below `LOOKAHEAD` units (the start bar and three notes ahead; it was `START_X + 2·SPACING` before 2026-12-14); if needed, the staff shrinks (code review, point 1).
 - No transition between screens.
 
 ### Screens
