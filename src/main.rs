@@ -142,14 +142,14 @@ const PAGE_MIN_DP_RATIO: f32 = 8.0 / 7.0;
 /// `touch` is the screen density on a touch screen, `None` on the desktop: there the page is always 5 measures
 /// per line, all in view; on a touch screen it takes as many measures per line as keep the staff lines
 /// `PAGE_MIN_DP_RATIO` apart and scrolls vertically (`page_scroll`).
-fn page_layout(w: f32, h: f32, clef: usize, buttons: bool, touch: Option<f32>) -> PageLayout {
-    let column = page_fit(w, h, clef, buttons, false, touch);
-    let row = page_fit(w, h, clef, buttons, true, touch);
+fn page_layout(w: f32, h: f32, clef: usize, bars: usize, buttons: bool, touch: Option<f32>) -> PageLayout {
+    let column = page_fit(w, h, clef, bars, buttons, false, touch);
+    let row = page_fit(w, h, clef, bars, buttons, true, touch);
     let row_wins = if touch.is_some() { h > w } else { row.ratio > column.ratio };
     if buttons && row_wins { row } else { column }
 }
 
-fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option<f32>) -> PageLayout {
+fn page_fit(w: f32, h: f32, clef: usize, bars: usize, buttons: bool, row: bool, touch: Option<f32>) -> PageLayout {
     let u = unit(w, h, PLAY_MIN_W);
     let (m, gap) = (play_margin(u), 9.0 * u);
     let (iw, ih) = ((w - 2.0 * m).max(0.0), (h - 2.0 * m).max(0.0));
@@ -158,7 +158,7 @@ fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option
     let (kw, kh) = (if buttons && !row { 130.0 * u } else { 0.0 }, if buttons && row { key_row_h(w, h, iw, platform::touch()) } else { 0.0 });
     let below = if row && buttons { gap + kh } else { 0.0 };
     let free = Rect::new(m, m, (iw - if kw > 0.0 { kw + m } else { 0.0 }).max(0.0), (ih - below).max(0.0));
-    let fit = |ms: usize| (free.w / (page::page_w(ms) + pad)).min((free.h - hdr) / (page::page_h(clef, ms) + pad)).max(0.0);
+    let fit = |ms: usize| (free.w / (page::page_w(ms) + pad)).min((free.h - hdr) / (page::page_h(clef, ms, bars) + pad)).max(0.0);
     let (measures, ratio) = match touch {
         None => (page::MEASURES, fit(page::MEASURES)),
         Some(density) => {
@@ -168,7 +168,7 @@ fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option
             (ms, by_width(ms).min(fit(ms).max(min_px)).max(0.0))
         }
     };
-    let (pw, ph, pad) = (page::page_w(measures) * ratio, page::page_h(clef, measures) * ratio, page::PAD * ratio);
+    let (pw, ph, pad) = (page::page_w(measures) * ratio, page::page_h(clef, measures, bars) * ratio, page::PAD * ratio);
     let sheet_h = (ph + 2.0 * pad + hdr).min(free.h);
     let sheet_top = m + ((ih - sheet_h - below) / 2.0).max(0.0);
     let x = free.x + (free.w - pw) / 2.0;
@@ -181,14 +181,14 @@ fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option
     PageLayout { top, page, keys, free, ratio, row, measures, view, max_scroll }
 }
 
-/// How far the page is scrolled (pixels) to keep the cursor's line in view: that line sits at the top of the view,
+/// How far the page is scrolled (pixels) to keep the cursor's `line` in view: that line sits at the top of the view,
 /// or second when three lines fit. shortcut: it jumps a line at a time, easing needs a frame state.
-fn page_scroll(cursor: usize, per_line: usize, line_px: f32, view_h: f32, max_scroll: f32) -> f32 {
+fn page_scroll(line: usize, line_px: f32, view_h: f32, max_scroll: f32) -> f32 {
     if max_scroll <= 0.0 || line_px <= 0.0 {
         return 0.0;
     }
     let lead = usize::from(view_h >= 3.0 * line_px);
-    ((cursor / per_line.max(1)).saturating_sub(lead) as f32 * line_px).clamp(0.0, max_scroll)
+    (line.saturating_sub(lead) as f32 * line_px).clamp(0.0, max_scroll)
 }
 
 /// Legible page: 10 px between staff lines (7 units).
@@ -196,16 +196,16 @@ const PAGE_MIN_RATIO: f32 = 10.0 / 7.0;
 
 /// A window size at least `w` x `h` whose page reaches `PAGE_MIN_RATIO`; `None` when this one already does.
 /// The margins and the header grow with the window, so the missing room is added again until it fits.
-fn page_window_size(clef: usize, w: f32, h: f32) -> Option<(f32, f32)> {
+fn page_window_size(clef: usize, bars: usize, w: f32, h: f32) -> Option<(f32, f32)> {
     let (mut tw, mut th) = (w.max(1.0), h.max(1.0));
     for _ in 0..16 {
-        let l = page_layout(tw, th, clef, true, None);
+        let l = page_layout(tw, th, clef, bars, true, None);
         if l.ratio >= PAGE_MIN_RATIO {
             break;
         }
         let pad = 2.0 * page::PAD;
         tw += ((page::page_w(page::MEASURES) + pad) * PAGE_MIN_RATIO - l.free.w).max(0.0);
-        th += ((page::page_h(clef, page::MEASURES) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
+        th += ((page::page_h(clef, page::MEASURES, bars) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
     }
     (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
 }
@@ -319,11 +319,12 @@ fn start_game(db: &Db, s: Settings, preset: Option<i64>) -> Screen {
         let l = game_layout(screen_width(), screen_height(), s.clef == 2, true);
         return Screen::Game(Box::new(Game::new(s, best.map(|b| b.0), view_w(&l), now_ms(), unix_now())), preset);
     }
-    if let Some((w, h)) = page_window_size(s.clef, screen_width(), screen_height()) {
+    let best = best.and_then(|(score, ms)| Some((score, ms?)));
+    let game = PageGame::new(s, best, now_ms(), unix_now());
+    if let Some((w, h)) = page_window_size(s.clef, game.bars(), screen_width(), screen_height()) {
         request_new_screen_size(w, h);
     }
-    let best = best.and_then(|(score, ms)| Some((score, ms?)));
-    Screen::Page(Box::new(PageGame::new(s, best, now_ms(), unix_now())), preset)
+    Screen::Page(Box::new(game), preset)
 }
 
 /// Width of the note stream in staff units; `max` also drops a NaN from a zero-size window.
@@ -825,13 +826,13 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         }
     }
     let (w, h) = (screen_width(), screen_height());
-    let (u, l, f) = (unit(w, h, PLAY_MIN_W), page_layout(w, h, g.settings.clef, !remote.piano, platform::touch().then(platform::density)), &a.fonts);
+    let (u, l, f) = (unit(w, h, PLAY_MIN_W), page_layout(w, h, g.settings.clef, g.bars(), !remote.piano, platform::touch().then(platform::density)), &a.fonts);
     let done = g.finished();
     let enabled = mouse_enabled(done, g.elapsed_ms(now));
     let (m, downs) = if enabled { (Mouse::now(), downs) } else { (Mouse::NONE, &[][..]) };
     let (notes, time) = (format!("{}/{}", g.cursor, g.total()), chrono_label(g.elapsed_ms(now)));
     let clef = g.settings.clef;
-    let scroll = page_scroll(g.cursor, l.measures * page::NOTES_PER_MEASURE, page::line_h(clef) * l.ratio, l.view.h, l.max_scroll);
+    let scroll = page_scroll(g.line_of(g.cursor.min(g.total().saturating_sub(1)), l.measures), page::line_h(clef) * l.ratio, l.view.h, l.max_scroll);
     draw_page(f, g, Rect { y: l.page.y - scroll, ..l.page }, l.ratio, l.measures);
     if l.max_scroll > 0.0 {
         // The page is not clipped: cover what spills over the header and under the view.
@@ -1015,10 +1016,10 @@ mod tests {
     #[test]
     fn page_layout_sane() {
         for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
-            for (clef, buttons) in (0..3).flat_map(|c| [(c, false), (c, true)]) {
-                let l = page_layout(w, h, clef, buttons, None);
+            for (clef, buttons, bars) in (0..3).flat_map(|c| [(c, false, page::total(c) / 4), (c, true, page::total(c) / 2), (c, true, 60)]) {
+                let l = page_layout(w, h, clef, bars, buttons, None);
                 assert!(l.ratio.is_finite() && l.ratio >= 0.0, "{w}x{h} {clef}");
-                assert!((l.page.w - page::page_w(5) * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef, 5) * l.ratio).abs() < 0.01 && l.measures == 5 && l.max_scroll == 0.0);
+                assert!((l.page.w - page::page_w(5) * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef, 5, bars) * l.ratio).abs() < 0.01 && l.measures == 5 && l.max_scroll == 0.0);
                 for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
                 // The header sits on the page's paper, and the sheet stays clear of the buttons.
                 let clear = if l.row { l.page.bottom() + page::PAD * l.ratio <= l.keys.y + 0.5 } else { l.page.right() <= l.keys.x + 0.5 };
@@ -1032,13 +1033,14 @@ mod tests {
     fn page_buttons_go_where_the_page_is_bigger() {
         for clef in 0..3 {
             // 16:9: a column beside the sheet, as before.
-            assert!(!page_layout(1280.0, 720.0, clef, true, None).row, "{clef}");
-            assert!(!page_layout(1920.0, 1080.0, clef, true, None).row, "{clef}");
+            let bars = page::total(clef) / 4;
+            assert!(!page_layout(1280.0, 720.0, clef, bars, true, None).row, "{clef}");
+            assert!(!page_layout(1920.0, 1080.0, clef, bars, true, None).row, "{clef}");
         }
         // A half screen: the row under the sheet gives a bigger page than a column squeezing it.
-        let l = page_layout(960.0, 1080.0, 0, true, None);
-        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, true, false, None).ratio);
-        assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, false, None).row);
+        let l = page_layout(960.0, 1080.0, 0, 30, true, None);
+        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, 30, true, false, None).ratio);
+        assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, 30, false, None).row);
     }
 
     #[test]
@@ -1046,39 +1048,41 @@ mod tests {
         let d = 2.625;
         for clef in 0..3 {
             // 411 x 914 dp upright: fewer measures per line, the buttons in a row, staff lines at least 8 dp apart.
-            let l = page_layout(411.0 * d, 914.0 * d, clef, true, Some(d));
+            let bars = page::total(clef) / 4;
+            let l = page_layout(411.0 * d, 914.0 * d, clef, bars, true, Some(d));
             assert!(l.row && l.measures < 5 && l.ratio * 7.0 >= 8.0 * d - 0.01, "{clef} {} {}", l.measures, l.ratio * 7.0 / d);
             assert!(l.max_scroll > 0.0 && l.page.w <= 411.0 * d && l.view.bottom() <= l.keys.y + 0.5 && l.view.h > 0.0);
             // Sideways: the buttons in a column, still legible.
-            let l = page_layout(914.0 * d, 411.0 * d, clef, true, Some(d));
+            let l = page_layout(914.0 * d, 411.0 * d, clef, bars, true, Some(d));
             assert!(!l.row && l.ratio * 7.0 >= 8.0 * d - 0.01 && l.view.right() <= l.keys.x + 0.5, "{clef}");
             assert!(l.max_scroll > 0.0 && l.view.bottom() <= 411.0 * d + 0.5);
         }
         // A 384 dp wide phone (1080 px at 450 dpi) still gets two measures a line, not one.
-        assert_eq!(page_layout(1080.0, 2340.0, 0, true, Some(450.0 / 160.0)).measures, 2);
+        assert_eq!(page_layout(1080.0, 2340.0, 0, 30, true, Some(450.0 / 160.0)).measures, 2);
     }
 
     #[test]
     fn the_page_scrolls_with_the_cursor() {
         // 8 lines of 100 px, 450 px of view (4 lines + a bit), 800 px of page to scroll through, 16 notes a line.
-        let at = |cursor| page_scroll(cursor, 16, 100.0, 450.0, 350.0);
+        let at = |cursor: usize| page_scroll(cursor / 16, 100.0, 450.0, 350.0);
         assert_eq!([at(0), at(15), at(16), at(32), at(48)], [0.0, 0.0, 0.0, 100.0, 200.0]);
         assert_eq!([at(112), at(119), at(120)], [350.0, 350.0, 350.0]);
         // Two lines or less in view: the current line sits at the top.
-        assert_eq!(page_scroll(32, 16, 200.0, 250.0, 1000.0), 400.0);
+        assert_eq!(page_scroll(2, 200.0, 250.0, 1000.0), 400.0);
         // Nothing to scroll: still.
-        assert_eq!(page_scroll(90, 16, 100.0, 450.0, 0.0), 0.0);
+        assert_eq!(page_scroll(5, 100.0, 450.0, 0.0), 0.0);
     }
 
     #[test]
     fn page_window_grows_to_a_legible_size() {
         for clef in 0..3 {
             for (w, h) in [(1280.0, 720.0), (800.0, 600.0), (2000.0, 300.0)] {
-                let (tw, th) = page_window_size(clef, w, h).unwrap();
+                let bars = page::total(clef) / 4;
+                let (tw, th) = page_window_size(clef, bars, w, h).unwrap();
                 assert!(tw >= w && th >= h);
-                assert!(page_layout(tw, th, clef, true, None).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
+                assert!(page_layout(tw, th, clef, bars, true, None).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
             }
-            assert_eq!(page_window_size(clef, 3840.0, 2160.0), None);
+            assert_eq!(page_window_size(clef, page::total(clef) / 4, 3840.0, 2160.0), None);
         }
     }
 

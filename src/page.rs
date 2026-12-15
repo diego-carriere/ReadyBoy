@@ -1,13 +1,15 @@
 //! Page game logic: a fixed page of notes answered in order, timed by a chronometer. No drawing here.
 
-use crate::game::{Answer, Notes, PAGE, Settings, note_name};
+use crate::game::{Answer, Dur, Notes, PAGE, Settings, note_name};
 
-/// Distance between two notes of a measure, in staff units.
-pub const NOTE_DX: f32 = 28.0;
-pub const NOTES_PER_MEASURE: usize = 4;
+/// Distance between two beats, in staff units.
+pub const NOTE_DX: f32 = 26.0;
+/// Eighth-note ticks in a 4/4 bar.
+pub const TICKS_PER_BAR: u32 = 8;
 /// Measures per line on the desktop; a narrow touch screen uses fewer (see `main::page_fit`), the notes stay the same.
 pub const MEASURES: usize = 5;
-pub const MEASURE_W: f32 = NOTES_PER_MEASURE as f32 * NOTE_DX;
+/// Width of a bar: four beats and the room before the barline.
+pub const MEASURE_W: f32 = 112.0;
 /// Left edge of the first measure: the clef (40) and a gap.
 pub const LINE_X0: f32 = 46.0;
 
@@ -17,17 +19,17 @@ pub fn page_w(m: usize) -> f32 {
 }
 /// Paper around the page, in units.
 pub const PAD: f32 = 8.0;
-/// Offset of a measure's first note from its left barline.
-const NOTE_X0: f32 = 9.0;
+/// Offset of a bar's first note from its left barline.
+const NOTE_X0: f32 = 6.0;
 
-/// Notes on a page: 120, or 80 in G+F (6 single staves or 4 G+F systems of 5 measures).
+/// Notes on a page: 120, or 80 in G+F. The bars they fill depend on their values (`PageGame::bars`).
 pub fn total(clef: usize) -> usize {
     if clef == 2 { 80 } else { 120 }
 }
 
-/// Lines of music with `m` measures per line; the last one may be short.
-pub fn lines(clef: usize, m: usize) -> usize {
-    total(clef).div_ceil(m.max(1) * NOTES_PER_MEASURE)
+/// Lines of music for `bars` bars with `m` measures per line; the last one may be short.
+pub fn lines(bars: usize, m: usize) -> usize {
+    bars.div_ceil(m.max(1))
 }
 
 /// Height of one line: the notes of a staff reach units 10..88; G+F stacks two staves 100 apart.
@@ -35,16 +37,18 @@ pub fn line_h(clef: usize) -> f32 {
     if clef == 2 { 188.0 } else { 88.0 }
 }
 
-pub fn page_h(clef: usize, m: usize) -> f32 {
-    lines(clef, m) as f32 * line_h(clef)
+pub fn page_h(clef: usize, m: usize, bars: usize) -> f32 {
+    lines(bars, m) as f32 * line_h(clef)
 }
 
-/// Left x of note `i` (as `VisNote::x`) and the bottom of its line, y up from the bottom of the page; line 0 on top.
-pub fn note_pos(clef: usize, m: usize, i: usize) -> (f32, f32) {
-    let per_line = m.max(1) * NOTES_PER_MEASURE;
-    let (line, j) = (i / per_line, i % per_line);
-    let n = lines(clef, m);
-    let x = LINE_X0 + (j / NOTES_PER_MEASURE) as f32 * MEASURE_W + NOTE_X0 + (j % NOTES_PER_MEASURE) as f32 * NOTE_DX;
+/// Left x of a note starting at eighth-note `tick` (as `VisNote::x`) and the bottom of its line, y up from the bottom
+/// of the page; line 0 on top.
+pub fn note_pos(clef: usize, m: usize, bars: usize, tick: u32) -> (f32, f32) {
+    let m = m.max(1);
+    let bar = (tick / TICKS_PER_BAR) as usize;
+    let (line, col) = (bar / m, bar % m);
+    let n = lines(bars, m).max(1);
+    let x = LINE_X0 + col as f32 * MEASURE_W + NOTE_X0 + (tick % TICKS_PER_BAR) as f32 * NOTE_DX / 2.0;
     (x, (n - 1 - line.min(n - 1)) as f32 * line_h(clef))
 }
 
@@ -60,6 +64,9 @@ pub struct PageGame {
     /// Unix seconds.
     pub started_at: i64,
     start_ms: f64,
+    /// Eighth-note tick at which each note starts, and where the last one ends.
+    starts: Vec<u32>,
+    end_tick: u32,
     /// When the cursor note became current.
     since_ms: f64,
     end_ms: Option<f64>,
@@ -70,10 +77,39 @@ impl PageGame {
     pub fn new(settings: Settings, best: Option<(i32, i64)>, now_ms: f64, started_at: i64) -> PageGame {
         let settings = Settings { kind: PAGE, ..settings.clamped() };
         let mut notes = Notes::new(&settings);
-        for _ in 0..total(settings.clef) {
+        let count = total(settings.clef);
+        for _ in 0..count {
             notes.next();
         }
-        PageGame { settings, notes, cursor: 0, score: 0, best, answers: Vec::new(), started_at, start_ms: now_ms, since_ms: now_ms, end_ms: None, key: None }
+        // A pair of eighths is never cut by the end of the page.
+        let last = count as i32 - 1;
+        if notes.dur(last) == Some(Dur::Eighth { first: true }) {
+            notes.set_dur(last, Dur::Quarter);
+        }
+        let mut end_tick = 0;
+        let starts = (0..count as i32)
+            .map(|i| {
+                let start = end_tick;
+                end_tick += notes.dur(i).map_or(2, Dur::ticks);
+                start
+            })
+            .collect();
+        PageGame { settings, notes, cursor: 0, score: 0, best, answers: Vec::new(), started_at, starts, end_tick, start_ms: now_ms, since_ms: now_ms, end_ms: None, key: None }
+    }
+
+    /// Eighth-note tick where note `i` starts.
+    pub fn start(&self, i: usize) -> u32 {
+        self.starts.get(i).copied().unwrap_or(0)
+    }
+
+    /// Bars the page fills; the last one may be incomplete.
+    pub fn bars(&self) -> usize {
+        self.end_tick.div_ceil(TICKS_PER_BAR) as usize
+    }
+
+    /// Line of note `i` with `m` measures per line.
+    pub fn line_of(&self, i: usize, m: usize) -> usize {
+        (self.start(i) / TICKS_PER_BAR) as usize / m.max(1)
     }
 
     pub fn total(&self) -> usize {
@@ -216,25 +252,55 @@ mod tests {
     fn geometry() {
         for clef in 0..3 {
             for m in 1..=MEASURES {
-                let top = page_h(clef, m) - line_h(clef);
-                assert_eq!(note_pos(clef, m, 0), (LINE_X0 + 9.0, top));
-                assert_eq!(note_pos(clef, m, 4 * m), (LINE_X0 + 9.0, top - line_h(clef)), "{clef} {m}");
-                if m > 1 {
-                    assert_eq!(note_pos(clef, m, 4), (LINE_X0 + 9.0 + MEASURE_W, top));
+                for bars in [30, 42, 60] {
+                    let top = page_h(clef, m, bars) - line_h(clef);
+                    assert_eq!(note_pos(clef, m, bars, 0), (LINE_X0 + 6.0, top));
+                    assert_eq!(note_pos(clef, m, bars, 8 * m as u32), (LINE_X0 + 6.0, top - line_h(clef)), "{clef} {m}");
+                    if m > 1 {
+                        assert_eq!(note_pos(clef, m, bars, 8), (LINE_X0 + 6.0 + MEASURE_W, top));
+                    }
+                    for tick in 0..bars as u32 * TICKS_PER_BAR {
+                        let (x, y) = note_pos(clef, m, bars, tick);
+                        let barline = LINE_X0 + ((tick / TICKS_PER_BAR) as usize % m + 1) as f32 * MEASURE_W;
+                        assert!(x > LINE_X0 && x + 11.0 < barline && x + 14.0 < page_w(m), "{clef} {m} {bars} {tick}");
+                        assert!(y >= 0.0 && y + line_h(clef) <= page_h(clef, m, bars), "{clef} {m} {bars} {tick}");
+                    }
+                    assert_eq!(note_pos(clef, m, bars, bars as u32 * TICKS_PER_BAR - 1).1, 0.0);
+                    assert!(lines(bars, m) * m >= bars);
                 }
-                for i in 0..total(clef) {
-                    let (x, y) = note_pos(clef, m, i);
-                    assert!(x > LINE_X0 && x + 14.0 < page_w(m) && y >= 0.0 && y + line_h(clef) <= page_h(clef, m), "{clef} {m} {i}");
-                }
-                assert_eq!(note_pos(clef, m, total(clef) - 1).1, 0.0);
-                assert!(lines(clef, m) * m * NOTES_PER_MEASURE >= total(clef));
             }
         }
-        // The desktop page: 5 measures, 6 lines (4 systems in G+F), 606 x 528 units.
+        // The desktop page: 5 measures, 6 lines for 30 bars (4 systems for 20 in G+F), 606 x 528 units.
         assert_eq!(page_w(MEASURES), 606.0);
-        assert_eq!([lines(0, MEASURES), lines(2, MEASURES)], [6, 4]);
-        assert_eq!(page_h(0, MEASURES), 528.0);
-        // Two measures per line: 15 lines (10 systems).
-        assert_eq!([lines(0, 2), lines(2, 2)], [15, 10]);
+        assert_eq!([lines(30, MEASURES), lines(20, MEASURES)], [6, 4]);
+        assert_eq!(page_h(0, MEASURES, 30), 528.0);
+        assert_eq!([lines(30, 2), lines(20, 2)], [15, 10]);
+    }
+
+    #[test]
+    fn a_page_never_ends_on_half_a_pair() {
+        for (half, eighth) in [(0, 100), (0, 50), (10, 30)] {
+            for seed in 0..200 {
+                macroquad::rand::srand(seed);
+                for clef in [0, 2] {
+                    let g = PageGame::new(Settings { half, eighth, ..Settings::default().with_clef(clef) }, None, 0.0, 0);
+                    assert_eq!(g.total(), total(clef));
+                    assert_ne!(g.notes.dur(g.total() as i32 - 1), Some(Dur::Eighth { first: true }), "{half}/{eighth} seed {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bars_follow_the_durations() {
+        let page = |half, eighth| PageGame::new(Settings { half, eighth, ..Settings::default() }, None, 0.0, 0);
+        assert_eq!(page(0, 0).bars(), 30);
+        assert_eq!(page(100, 0).bars(), 60);
+        let g = page(30, 30);
+        for i in 1..g.total() {
+            assert_eq!(g.start(i), g.start(i - 1) + g.notes.dur(i as i32 - 1).unwrap().ticks());
+        }
+        // The cursor's line follows its bar.
+        assert_eq!((g.line_of(0, 5), g.line_of(g.total() - 1, 5)), (0, (g.bars() - 1) / 5));
     }
 }

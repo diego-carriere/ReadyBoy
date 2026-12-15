@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::game::{CLEF_SPAN, Dur, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
-use crate::page::{LINE_X0, MEASURE_W, NOTES_PER_MEASURE, PAD, PageGame, line_h, lines, note_pos, page_w};
+use crate::page::{LINE_X0, MEASURE_W, PAD, TICKS_PER_BAR, PageGame, line_h, lines, note_pos, page_w};
 use crate::ui::*;
 
 pub const LINES: [f32; 5] = [35.0, 42.0, 49.0, 56.0, 63.0];
@@ -130,8 +130,9 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
     let (staves, lh) = (staves_of(clef), line_h(clef));
     draw_rectangle(page.x - pad, page.y - pad, page.w + 2.0 * pad, page.h + 2.0 * pad, PAPER);
     let s = Staff { x0: page.x, bottom: page.bottom(), ratio };
-    for line in 0..lines(clef, m) {
-        let base = note_pos(clef, m, line * m * NOTES_PER_MEASURE).1;
+    let bars = g.bars();
+    for line in 0..lines(bars, m) {
+        let base = note_pos(clef, m, bars, (line * m) as u32 * TICKS_PER_BAR).1;
         for st in 0..staves {
             for l in LINES {
                 let y = base + 100.0 * st as f32 + l;
@@ -140,14 +141,15 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
         }
         draw_clef(&s, f, clef, base);
         let (bottom, top) = (base + LINES[0], base + 100.0 * (staves - 1) as f32 + LINES[4]);
-        for k in 1..=m {
+        // The last line may be short: barlines only up to the page's last bar.
+        for k in 1..=m.min(bars - line * m) {
             let x = LINE_X0 + k as f32 * MEASURE_W;
             s.line((x, bottom), (x, top), 1.0, INK);
         }
     }
     for i in 0..g.total() {
         let Some((n, bad)) = g.note(i) else { continue };
-        let ((x, base), (k, staff)) = (note_pos(clef, m, i), placement(clef, n));
+        let ((x, base), (k, staff)) = (note_pos(clef, m, bars, g.start(i)), placement(clef, n));
         let current = i == g.cursor;
         if current {
             draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
