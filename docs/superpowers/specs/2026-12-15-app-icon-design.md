@@ -1,6 +1,6 @@
 # App icon: a treble clef in a sniper scope
 
-Date: 2026-12-15. Status: design chosen by the user (concept "W1"), waiting for approval of this document before any file of the project changes.
+Date: 2026-12-15. Status: approved by the user and implemented (concept "W1"); the 16 px render drops the hairline and ticks only, the user's call after the independent review.
 
 ## Intent
 
@@ -42,7 +42,7 @@ Android: the same art is the adaptive foreground, scaled so the 100-unit canvas 
 
 How to produce the pixels (the look is settled):
 
-- **A. Source SVG, rasterised with headless Chrome (recommended, my call).** Chrome is installed, loads the Noto Music font through `@font-face` from `assets/`, draws a transparent background, and antialiases well. ffmpeg then scales to 64, 32 and 16 px and writes raw RGBA. A dev-time tool only: the generated files are committed, the normal build needs neither Chrome nor ffmpeg.
+- **A. Source SVG, rasterised with headless Chrome (recommended, my call).** Chrome is installed, loads the Noto Music font through `@font-face` from `assets/`, draws a transparent background, and antialiases well. Each size (16, 32, 64 and 264 px) is rendered directly at that size, never downscaled, because ffmpeg's lanczos on non-premultiplied RGBA leaves dark fringes on transparent edges; ffmpeg only crops, pads and writes raw RGBA. A dev-time tool only: the generated files are committed, the normal build needs neither Chrome nor ffmpeg.
 - B. SVG rasterised by ffmpeg's librsvg. Fewer tools, but librsvg needs fontconfig to find Noto Music (a `FONTCONFIG_FILE` pointing at `assets/`), which is fragile. It would also work if the glyph is converted to a path first, but nothing here extracts outlines (no fontTools).
 - C. Draw the icon with macroquad code at start-up, as the staff is drawn. No files to regenerate, but the Android icon needs a PNG anyway, and window icons are needed before the first frame.
 
@@ -55,8 +55,7 @@ How to produce the pixels (the look is settled):
 
 ## Left to the builder
 
-- Whether 16 px needs its own simplified render (for example without hairline and ticks, which blur away at that size). Judge by looking at the 16 px result at 1:1 and 8:1; keep it identical to the others if it reads fine.
-- The render size before downscaling (1024 px is expected) and the resampling filter (lanczos, as the old comment used).
+- Whether 16 px needs its own simplified render. Decided: yes. The 16 px render hides the hairline and ticks (class `fine` in the SVG), which turn the clef to mud at that size. The ring, the four outer arms and the four posts stay, as the Goals say.
 
 ## Verification
 

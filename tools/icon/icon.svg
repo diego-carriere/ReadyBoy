@@ -3,7 +3,7 @@
        the font path is relative to this file. Palette: BG #15171C, ACCENT #FFBE46, PAPER #FBF8F1. -->
   <style>
     @font-face { font-family: NM; src: url("../../assets/NotoMusic-Regular.ttf"); }
-    /* tools/make_icon.sh sets class="small" on the 16 px render: the posts, hairline and ticks only turn the clef to mud there (the ring and arms stay). */
+    /* tools/make_icon.sh sets class="small" on the 16 px render: the hairline and ticks only turn the clef to mud there (the ring, arms and posts stay). */
     .small .fine { display: none; }
   </style>
   <defs>
@@ -30,10 +30,8 @@
   <text x="50" y="70" font-family="NM" font-size="60" text-anchor="middle" fill="#FBF8F1"
         transform="translate(50 50) scale(.64) translate(-50 -42.5)">&#x1D11E;</text>
 
-  <g class="fine">
-    <use href="#post"/><use href="#post" transform="rotate(90 50 50)"/>
-    <use href="#post" transform="rotate(180 50 50)"/><use href="#post" transform="rotate(270 50 50)"/>
-  </g>
+  <use href="#post"/><use href="#post" transform="rotate(90 50 50)"/>
+  <use href="#post" transform="rotate(180 50 50)"/><use href="#post" transform="rotate(270 50 50)"/>
 
   <!-- Opacity on the group, so the crossing at the centre does not double up. -->
   <g class="fine" opacity="0.5">

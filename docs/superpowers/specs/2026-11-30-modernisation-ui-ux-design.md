@@ -229,10 +229,10 @@ Dec 03 16:30   Page · G clef · Level 1   0:34.7  19/120  ★ best
 
 ### Assets
 
-- **Kept:** `n00.ogg` to `n32.ogg`, `coin.wav` and `icon16/32/64.rgba`. They come from the APK: their licence is still not confirmed by the original author, and the warning in CLAUDE.md and the README still applies to them.
+- **Kept:** `n00.ogg` to `n32.ogg`, `coin.wav` and `icon16/32/64.rgba`. They come from the APK: their licence is still not confirmed by the original author, and the warning in CLAUDE.md and the README still applies to them. (Update, 2026-12-15: the icons were later replaced by ReadyBoy's own, see `2026-12-15-app-icon-design.md`; only the sounds still come from the APK.)
 - **Added:** Atkinson Hyperlegible (regular and bold), Noto Music, and their OFL licences.
 - **Removed:** `texture.png`, `background.png`, the DejaVu fonts and `DejaVu-LICENSE`.
-- **`tools/extract_assets.sh`:** it now only extracts the sounds and the icons. The security review fix is applied to it (refuse any symbolic link in the APK) along with `realpath --`.
+- **`tools/extract_assets.sh`:** it now only extracts the sounds and the icons (the sounds only, since 2026-12-15). The security review fix is applied to it (refuse any symbolic link in the APK) along with `realpath --`.
 
 ### Documentation to update
 
