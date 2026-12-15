@@ -468,9 +468,11 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
     let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
     let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
-    set_view(st.scroll.offset, owned);
-    if max_scroll > 0.0 {
-        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, st.scroll.offset, w, h));
+    // What fits is centred in height (a negative shift) instead of stuck to the top.
+    let shift = if max_scroll > 0.0 { st.scroll.offset } else { -(h - content_h * u).max(0.0) / 2.0 };
+    set_view(shift, owned);
+    if shift != 0.0 {
+        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, shift, w, h));
         cam.zoom.y = -cam.zoom.y; // it is made for y up; the screen is y down
         set_camera(&cam);
     }
