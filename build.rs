@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
 fn main() {
+    // The target, not the host: `cfg!` here would describe the build script.
+    if std::env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|os| os == "android") {
+        return;
+    }
     println!("cargo:rerun-if-env-changed=VOSK_LIB_DIR");
     let dir = std::env::var_os("VOSK_LIB_DIR").map_or_else(
         || PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("vendor/libvosk"),

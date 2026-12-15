@@ -5,23 +5,29 @@ use crate::game::{Answer, Notes, PAGE, Settings, note_name};
 /// Distance between two notes of a measure, in staff units.
 pub const NOTE_DX: f32 = 28.0;
 pub const NOTES_PER_MEASURE: usize = 4;
+/// Measures per line on the desktop; a narrow touch screen uses fewer (see `main::page_fit`), the notes stay the same.
 pub const MEASURES: usize = 5;
 pub const MEASURE_W: f32 = NOTES_PER_MEASURE as f32 * NOTE_DX;
 /// Left edge of the first measure: the clef (40) and a gap.
 pub const LINE_X0: f32 = 46.0;
-pub const PAGE_W: f32 = LINE_X0 + MEASURES as f32 * MEASURE_W;
+
+/// Width of a line of `m` measures.
+pub fn page_w(m: usize) -> f32 {
+    LINE_X0 + m as f32 * MEASURE_W
+}
 /// Paper around the page, in units.
 pub const PAD: f32 = 8.0;
 /// Offset of a measure's first note from its left barline.
 const NOTE_X0: f32 = 9.0;
 
-/// Lines of music on the page: 6 single staves, or 4 G+F systems.
-pub fn lines(clef: usize) -> usize {
-    if clef == 2 { 4 } else { 6 }
+/// Notes on a page: 120, or 80 in G+F (6 single staves or 4 G+F systems of 5 measures).
+pub fn total(clef: usize) -> usize {
+    if clef == 2 { 80 } else { 120 }
 }
 
-pub fn total(clef: usize) -> usize {
-    lines(clef) * MEASURES * NOTES_PER_MEASURE
+/// Lines of music with `m` measures per line; the last one may be short.
+pub fn lines(clef: usize, m: usize) -> usize {
+    total(clef).div_ceil(m.max(1) * NOTES_PER_MEASURE)
 }
 
 /// Height of one line: the notes of a staff reach units 10..88; G+F stacks two staves 100 apart.
@@ -29,16 +35,17 @@ pub fn line_h(clef: usize) -> f32 {
     if clef == 2 { 188.0 } else { 88.0 }
 }
 
-pub fn page_h(clef: usize) -> f32 {
-    lines(clef) as f32 * line_h(clef)
+pub fn page_h(clef: usize, m: usize) -> f32 {
+    lines(clef, m) as f32 * line_h(clef)
 }
 
 /// Left x of note `i` (as `VisNote::x`) and the bottom of its line, y up from the bottom of the page; line 0 on top.
-pub fn note_pos(clef: usize, i: usize) -> (f32, f32) {
-    let per_line = MEASURES * NOTES_PER_MEASURE;
+pub fn note_pos(clef: usize, m: usize, i: usize) -> (f32, f32) {
+    let per_line = m.max(1) * NOTES_PER_MEASURE;
     let (line, j) = (i / per_line, i % per_line);
+    let n = lines(clef, m);
     let x = LINE_X0 + (j / NOTES_PER_MEASURE) as f32 * MEASURE_W + NOTE_X0 + (j % NOTES_PER_MEASURE) as f32 * NOTE_DX;
-    (x, (lines(clef) - 1 - line.min(lines(clef) - 1)) as f32 * line_h(clef))
+    (x, (n - 1 - line.min(n - 1)) as f32 * line_h(clef))
 }
 
 pub struct PageGame {
@@ -208,16 +215,26 @@ mod tests {
     #[test]
     fn geometry() {
         for clef in 0..3 {
-            let top = page_h(clef) - line_h(clef);
-            assert_eq!(note_pos(clef, 0), (LINE_X0 + 9.0, top));
-            assert_eq!(note_pos(clef, 4), (LINE_X0 + 9.0 + MEASURE_W, top));
-            assert_eq!(note_pos(clef, 20), (LINE_X0 + 9.0, top - line_h(clef)));
-            for i in 0..total(clef) {
-                let (x, y) = note_pos(clef, i);
-                assert!(x > LINE_X0 && x + 14.0 < PAGE_W && y >= 0.0 && y + line_h(clef) <= page_h(clef), "{clef} {i}");
+            for m in 1..=MEASURES {
+                let top = page_h(clef, m) - line_h(clef);
+                assert_eq!(note_pos(clef, m, 0), (LINE_X0 + 9.0, top));
+                assert_eq!(note_pos(clef, m, 4 * m), (LINE_X0 + 9.0, top - line_h(clef)), "{clef} {m}");
+                if m > 1 {
+                    assert_eq!(note_pos(clef, m, 4), (LINE_X0 + 9.0 + MEASURE_W, top));
+                }
+                for i in 0..total(clef) {
+                    let (x, y) = note_pos(clef, m, i);
+                    assert!(x > LINE_X0 && x + 14.0 < page_w(m) && y >= 0.0 && y + line_h(clef) <= page_h(clef, m), "{clef} {m} {i}");
+                }
+                assert_eq!(note_pos(clef, m, total(clef) - 1).1, 0.0);
+                assert!(lines(clef, m) * m * NOTES_PER_MEASURE >= total(clef));
             }
-            assert_eq!(note_pos(clef, total(clef) - 1).1, 0.0);
         }
-        assert_eq!(PAGE_W, 606.0);
+        // The desktop page: 5 measures, 6 lines (4 systems in G+F), 606 x 528 units.
+        assert_eq!(page_w(MEASURES), 606.0);
+        assert_eq!([lines(0, MEASURES), lines(2, MEASURES)], [6, 4]);
+        assert_eq!(page_h(0, MEASURES), 528.0);
+        // Two measures per line: 15 lines (10 systems).
+        assert_eq!([lines(0, 2), lines(2, 2)], [15, 10]);
     }
 }

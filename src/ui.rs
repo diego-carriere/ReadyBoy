@@ -2,7 +2,11 @@
 
 use std::cell::Cell;
 
+use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
+use macroquad::miniquad::{EventHandler, TouchPhase};
 use macroquad::prelude::*;
+
+use crate::platform;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
@@ -30,6 +34,27 @@ const ACCENT_DOWN: Color = Color::new(ACCENT.r * 0.8, ACCENT.g * 0.8, ACCENT.b *
 const BUTTON_HOVER: Color = Color::new((BUTTON.r + BUTTON_DOWN.r) / 2.0, (BUTTON.g + BUTTON_DOWN.g) / 2.0, (BUTTON.b + BUTTON_DOWN.b) / 2.0, 1.0);
 
 pub const MIN_TEXT_PX: f32 = 12.0;
+/// On a touch screen: the smallest text in dp, the smallest unit in dp (a unit is about a dp at 1.0) and the
+/// smallest thing a finger must hit.
+pub const MIN_TEXT_DP: f32 = 14.0;
+pub const MIN_DP_PER_UNIT: f32 = 1.0;
+pub const MIN_TOUCH_DP: f32 = 48.0;
+
+/// The smallest text in pixels.
+fn min_text() -> f32 {
+    if platform::touch() { MIN_TEXT_DP * platform::density() } else { MIN_TEXT_PX }
+}
+
+/// The smallest unit in pixels: none on desktop. On a touch screen a screen that does not fit at this unit
+/// scrolls instead of shrinking.
+pub fn unit_floor() -> f32 {
+    if platform::touch() { MIN_DP_PER_UNIT * platform::density() } else { 0.0 }
+}
+
+/// The smallest hit area in pixels: none on desktop.
+pub fn touch_min() -> f32 {
+    if platform::touch() { MIN_TOUCH_DP * platform::density() } else { 0.0 }
+}
 
 pub struct Fonts {
     pub regular: Font,
@@ -46,7 +71,11 @@ pub const STATS_MIN_W: f32 = 980.0;
 /// at `min_w` units, once the window is too narrow for the layout to fit by any other means. Screens change
 /// their arrangement with the width before they shrink (see `start::flow`, `game_layout`, `page_layout`).
 pub fn unit(w: f32, h: f32, min_w: f32) -> f32 {
-    (h / 720.0).min(w / min_w)
+    unit_at(w, h, min_w, unit_floor())
+}
+
+fn unit_at(w: f32, h: f32, min_w: f32, floor: f32) -> f32 {
+    (h / 720.0).min(w / min_w).max(floor)
 }
 
 /// Mouse snapshot handed to widgets; `Mouse::NONE` makes a widget inert (it sits under a popup).
@@ -63,19 +92,35 @@ pub struct Mouse {
 
 thread_local! {
     pub static PRESS: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
+    /// How far the screen is scrolled (px), and whether a scroll gesture owns the finger: `Mouse::now` shifts its
+    /// positions by the first and is inert for the second.
+    static VIEW: Cell<(f32, bool)> = const { Cell::new((0.0, false)) };
+}
+
+pub fn set_view(shift: f32, frozen: bool) {
+    VIEW.set((shift, frozen));
 }
 
 impl Mouse {
     pub const NONE: Mouse = Mouse { pos: Vec2::new(-1.0e9, -1.0e9), down: false, released: false, press: Vec2::new(-1.0e9, -1.0e9), pressed: false };
 
-    pub fn now() -> Mouse {
+    /// The mouse as the window reports it, whatever the screen is scrolled by.
+    pub fn raw() -> Mouse {
+        let (down, released) = (is_mouse_button_down(MouseButton::Left), is_mouse_button_released(MouseButton::Left));
         Mouse {
-            pos: mouse_position().into(),
-            down: is_mouse_button_down(MouseButton::Left),
-            released: is_mouse_button_released(MouseButton::Left),
+            pos: touch_pos(platform::touch(), down, released, mouse_position().into()),
+            down,
+            released,
             press: PRESS.get(),
             pressed: is_mouse_button_pressed(MouseButton::Left),
         }
+    }
+
+    /// The mouse in the coordinates of what is drawn: shifted by the scroll, or inert while a scroll gesture owns it.
+    pub fn now() -> Mouse {
+        let (shift, frozen) = VIEW.get();
+        let m = Mouse::raw();
+        if frozen { Mouse::NONE } else { Mouse { pos: m.pos + vec2(0.0, shift), press: m.press + vec2(0.0, shift), ..m } }
     }
 
     /// Android buttons fire when the finger is lifted over them, if it went down on them too.
@@ -84,9 +129,138 @@ impl Mouse {
     }
 }
 
+/// Drag-to-scroll for a screen taller than the window. A finger that moves more than `slop` pixels after going
+/// down scrolls it; widgets see no mouse during that gesture, its release included, so it never clicks.
+#[derive(Default)]
+pub struct Scroll {
+    pub offset: f32,
+    /// Where the finger went down (y) and the offset then.
+    grab: Option<(f32, f32)>,
+    dragging: bool,
+}
+
+impl Scroll {
+    /// True while a drag gesture is under way.
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// `m` is the raw mouse; `max` how far the content can go. True while this frame belongs to a scroll gesture.
+    pub fn update(&mut self, m: Mouse, max: f32, slop: f32) -> bool {
+        let max = max.max(0.0);
+        self.offset = self.offset.clamp(0.0, max);
+        if m.pressed {
+            self.grab = Some((m.pos.y, self.offset));
+            self.dragging = false;
+        }
+        let Some((y0, o0)) = self.grab else { return false };
+        if m.down && max > 0.0 && (m.pos.y - y0).abs() > slop {
+            self.dragging = true;
+        }
+        if self.dragging {
+            self.offset = (o0 + y0 - m.pos.y).clamp(0.0, max);
+        }
+        let owned = self.dragging;
+        if !m.down {
+            (self.grab, self.dragging) = (None, false);
+        }
+        owned
+    }
+}
+
+/// How long a finger rests on something before it counts as a long press.
+pub const LONG_PRESS_MS: f64 = 500.0;
+
+/// A finger held in place: fires once after `LONG_PRESS_MS`, unless it moved more than `slop` pixels or lifted.
+#[derive(Default)]
+pub struct LongPress {
+    began: Option<(f64, Vec2)>,
+    spent: bool,
+}
+
+impl LongPress {
+    /// Call every frame with whether a finger is down.
+    pub fn held(&mut self, down: bool, pos: Vec2, now_ms: f64, slop: f32) -> bool {
+        if !down {
+            *self = LongPress::default();
+            return false;
+        }
+        let (t0, p0) = *self.began.get_or_insert((now_ms, pos));
+        if pos.distance(p0) > slop {
+            self.spent = true;
+        }
+        let fire = !self.spent && now_ms - t0 >= LONG_PRESS_MS;
+        self.spent |= fire;
+        fire
+    }
+}
+
+/// How far above the finger a dragged range handle is held, so that the finger does not hide it.
+pub fn handle_lift() -> f32 {
+    if platform::touch() { 32.0 * platform::density() } else { 0.0 }
+}
+
+/// On a touch screen there is no pointer between touches: the position only counts while a finger is down and on
+/// the frame it lifts, so the last widget touched does not stay highlighted.
+fn touch_pos(touch: bool, down: bool, released: bool, pos: Vec2) -> Vec2 {
+    if touch && !down && !released { Mouse::NONE.pos } else { pos }
+}
+
+/// Where fingers went down. The simulated mouse follows one finger only, so a second finger would be lost: on a
+/// touch screen this reads the raw touch events; on desktop it is the mouse's press.
+pub struct Pointers {
+    subscriber: Option<usize>,
+    downs: Vec<(u64, Vec2)>,
+    /// The app was paused (minimised, screen off) since the last `minimized()`, even if it was restored already.
+    minimized: bool,
+}
+
+impl Pointers {
+    /// Once the window exists.
+    pub fn new() -> Pointers {
+        Pointers { subscriber: platform::touch().then(register_input_subscriber), downs: Vec::new(), minimized: false }
+    }
+
+    /// A finger that goes down is kept even if it lifts within the frame; one the system cancelled is not.
+    fn event(&mut self, phase: TouchPhase, id: u64, pos: Vec2) {
+        match phase {
+            TouchPhase::Started => self.downs.push((id, pos)),
+            TouchPhase::Cancelled => self.downs.retain(|d| d.0 != id),
+            TouchPhase::Moved | TouchPhase::Ended => {}
+        }
+    }
+
+    /// Whether the app was paused since the last call. Call once a frame, after `downs`. Touch screens only.
+    pub fn minimized(&mut self) -> bool {
+        std::mem::take(&mut self.minimized)
+    }
+
+    /// The points where a finger went down since the last call, in order. Call once a frame.
+    pub fn downs(&mut self, m: Mouse) -> Vec<Vec2> {
+        match self.subscriber {
+            Some(s) => {
+                repeat_all_miniquad_input(self, s);
+                std::mem::take(&mut self.downs).into_iter().map(|d| d.1).collect()
+            }
+            None => m.pressed.then_some(m.pos).into_iter().collect(),
+        }
+    }
+}
+
+impl EventHandler for Pointers {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    fn touch_event(&mut self, phase: TouchPhase, id: u64, x: f32, y: f32) {
+        self.event(phase, id, vec2(x, y));
+    }
+    fn window_minimized_event(&mut self) {
+        self.minimized = true;
+    }
+}
+
 /// Glyph caches are rasterised per integer size: round up to a multiple of 8 and scale down to `fs`.
 pub fn font_px(fs: f32) -> (u16, f32) {
-    let fs = fs.max(MIN_TEXT_PX);
+    let fs = fs.max(min_text());
     let size = ((fs / 8.0).ceil() * 8.0).clamp(8.0, u16::MAX as f32);
     (size as u16, fs / size)
 }
@@ -99,7 +273,7 @@ pub fn text_baseline(font: &Font, s: &str, x: f32, y: f32, fs: f32, color: Color
 
 /// Draws `s` with its left edge at `x`, vertically centred on `y`.
 pub fn text(font: &Font, s: &str, x: f32, y: f32, fs: f32, color: Color) {
-    text_baseline(font, s, x, y + 0.36 * fs.max(MIN_TEXT_PX), fs, color);
+    text_baseline(font, s, x, y + 0.36 * fs.max(min_text()), fs, color);
 }
 
 pub fn text_width(font: &Font, s: &str, fs: f32) -> f32 {
@@ -137,8 +311,11 @@ pub fn button_accent(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32) -> bool
     draw_button(f, m, r, label, fs, true)
 }
 
-/// A button with its keyboard shortcut written small under the label.
+/// A button with its keyboard shortcut written small under the label (no keyboard on a touch screen).
 pub fn button_hint(f: &Fonts, m: Mouse, r: Rect, label: &str, hint: &str, fs: f32, accent: bool) -> bool {
+    if platform::touch() {
+        return draw_button(f, m, r, label, fs, accent);
+    }
     let clicked = draw_button(f, m, r, "", fs, accent);
     centered(&f.bold, label, Rect::new(r.x, r.y, r.w, r.h * 0.62), fs, if accent { BG } else { TEXT });
     centered(&f.regular, hint, Rect::new(r.x, r.y + r.h * 0.5, r.w, r.h * 0.38), fs * 0.62, if accent { BG } else { TEXT_DIM });
@@ -158,20 +335,23 @@ pub fn score_or_dash(v: Option<i32>) -> String {
     v.map_or("–".into(), |v| v.to_string())
 }
 
-/// Note buttons answer as soon as they are pressed, not on release.
-pub fn pressed(m: Mouse, r: Rect) -> bool {
-    m.pressed && r.contains(m.pos)
+/// Note buttons answer as soon as a finger (or the mouse) goes down on them, not on release.
+pub fn pressed_in(downs: &[Vec2], r: Rect) -> bool {
+    downs.iter().any(|&p| r.contains(p))
 }
 
-/// A note button with its key letter in the top-left corner; `lit` shows a held key.
-pub fn note_button(f: &Fonts, m: Mouse, r: Rect, name: &str, key: &str, lit: bool, fs: f32) -> bool {
+/// A note button with its key letter in the top-left corner (no keys on a touch screen); `lit` shows a held key.
+#[allow(clippy::too_many_arguments)]
+pub fn note_button(f: &Fonts, m: Mouse, downs: &[Vec2], r: Rect, name: &str, key: &str, lit: bool, fs: f32) -> bool {
     let hover = r.contains(m.pos);
     let color = if lit || (hover && m.down) { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON };
     draw_rectangle(r.x, r.y, r.w, r.h, color);
     centered(&f.bold, name, r, fs, TEXT);
-    let ks = fs * 0.45;
-    text(&f.regular, key, r.x + ks * 0.5, r.y + ks * 0.9, ks, TEXT_DIM);
-    pressed(m, r)
+    if !platform::touch() {
+        let ks = fs * 0.45;
+        text(&f.regular, key, r.x + ks * 0.5, r.y + ks * 0.9, ks, TEXT_DIM);
+    }
+    pressed_in(downs, r)
 }
 
 pub fn checkbox(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &mut bool, fs: f32) {
@@ -207,7 +387,8 @@ pub fn slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, ends: (&st
     let (fs, small, knob) = (18.0 * u, 14.0 * u, 10.0 * u);
     let cy = (r.y + fs * 1.2 + r.y + r.h - small * 1.2) / 2.0;
     let track = Rect::new(r.x + knob, cy - 3.0 * u, r.w - 2.0 * knob, 6.0 * u);
-    let grab = Rect::new(r.x, cy - 14.0 * u, r.w, 28.0 * u);
+    let gh = (28.0 * u).max(touch_min());
+    let grab = Rect::new(r.x, cy - gh / 2.0, r.w, gh);
     if m.down && grab.contains(m.press) {
         *index = slider_pick(track, steps, m.pos.x);
     }
@@ -290,7 +471,7 @@ pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32,
         draw_button(f, m, r, label, fs, false);
         r
     });
-    let result = dialog_result(m, ok_r, cancel_r, b, is_key_pressed(KeyCode::Escape), outside_cancels);
+    let result = dialog_result(m, ok_r, cancel_r, b, crate::platform::escape_pressed(), outside_cancels);
     (Rect::new(b.x + pad, b.y + title_h + pad / 2.0, b.w - 2.0 * pad, content_h), result)
 }
 
@@ -343,12 +524,134 @@ mod tests {
     }
 
     #[test]
-    fn note_buttons_fire_on_press() {
+    fn note_buttons_fire_on_a_down_inside() {
         let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert!(pressed_in(&[vec2(5.0, 5.0)], r));
+        assert!(!pressed_in(&[], r));
+        assert!(!pressed_in(&[vec2(50.0, 5.0)], r));
+        // Two fingers: either may be the one inside.
+        assert!(pressed_in(&[vec2(50.0, 5.0), vec2(9.0, 1.0)], r));
+    }
+
+    fn pointers() -> Pointers {
+        Pointers { subscriber: None, downs: Vec::new(), minimized: false }
+    }
+
+    #[test]
+    fn a_pause_is_remembered_once_even_if_the_app_came_back() {
+        let mut p = pointers();
+        assert!(!p.minimized());
+        p.window_minimized_event();
+        p.window_restored_event();
+        assert!(p.minimized() && !p.minimized());
+    }
+
+    #[test]
+    fn every_finger_that_goes_down_is_kept_in_order() {
+        let mut p = pointers();
+        p.event(TouchPhase::Started, 1, vec2(1.0, 1.0));
+        p.event(TouchPhase::Started, 2, vec2(2.0, 2.0));
+        p.event(TouchPhase::Moved, 1, vec2(9.0, 9.0));
+        assert_eq!(p.downs.iter().map(|d| d.1).collect::<Vec<_>>(), [vec2(1.0, 1.0), vec2(2.0, 2.0)]);
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_frame_is_not_lost() {
+        let mut p = pointers();
+        p.event(TouchPhase::Started, 7, vec2(3.0, 4.0));
+        p.event(TouchPhase::Ended, 7, vec2(3.0, 4.0));
+        assert_eq!(p.downs, [(7, vec2(3.0, 4.0))]);
+    }
+
+    #[test]
+    fn a_cancelled_finger_takes_back_its_down_and_only_its_own() {
+        let mut p = pointers();
+        p.event(TouchPhase::Started, 1, vec2(1.0, 1.0));
+        p.event(TouchPhase::Started, 2, vec2(2.0, 2.0));
+        p.event(TouchPhase::Cancelled, 1, vec2(1.0, 1.0));
+        assert_eq!(p.downs, [(2, vec2(2.0, 2.0))]);
+    }
+
+    #[test]
+    fn on_desktop_the_mouse_press_is_the_only_pointer() {
+        let mut p = pointers();
         let m = Mouse { pos: vec2(5.0, 5.0), down: true, released: false, press: vec2(5.0, 5.0), pressed: true };
-        assert!(pressed(m, r));
-        assert!(!pressed(Mouse { pressed: false, released: true, ..m }, r));
-        assert!(!pressed(Mouse { pos: vec2(50.0, 5.0), ..m }, r));
+        assert_eq!(p.downs(m), [vec2(5.0, 5.0)]);
+        assert!(p.downs(Mouse { pressed: false, ..m }).is_empty());
+    }
+
+    fn mouse_at(y: f32, pressed: bool, down: bool) -> Mouse {
+        Mouse { pos: vec2(10.0, y), down, released: !down, press: vec2(10.0, y), pressed }
+    }
+
+    #[test]
+    fn a_drag_scrolls_and_its_release_is_not_a_click() {
+        let mut s = Scroll::default();
+        assert!(!s.update(mouse_at(500.0, true, true), 300.0, 10.0), "going down is not scrolling yet");
+        assert!(!s.update(mouse_at(495.0, false, true), 300.0, 10.0), "within the slop");
+        assert!(s.update(mouse_at(460.0, false, true), 300.0, 10.0));
+        assert_eq!(s.offset, 40.0, "the content follows the finger");
+        assert!(s.update(mouse_at(400.0, false, true), 300.0, 10.0));
+        assert_eq!(s.offset, 100.0);
+        assert!(s.update(mouse_at(400.0, false, false), 300.0, 10.0), "the release frame is still the gesture's");
+        assert!(!s.update(mouse_at(400.0, false, false), 300.0, 10.0));
+        assert_eq!(s.offset, 100.0, "and it stays");
+    }
+
+    #[test]
+    fn scrolling_stops_at_the_ends_and_never_starts_on_a_short_page() {
+        let mut s = Scroll::default();
+        s.update(mouse_at(500.0, true, true), 50.0, 10.0);
+        s.update(mouse_at(100.0, false, true), 50.0, 10.0);
+        assert_eq!(s.offset, 50.0);
+        s.update(mouse_at(100.0, false, false), 50.0, 10.0);
+        s.update(mouse_at(100.0, true, true), 50.0, 10.0);
+        s.update(mouse_at(900.0, false, true), 50.0, 10.0);
+        assert_eq!(s.offset, 0.0);
+        let mut short = Scroll::default();
+        short.update(mouse_at(500.0, true, true), 0.0, 10.0);
+        assert!(!short.update(mouse_at(100.0, false, true), 0.0, 10.0));
+    }
+
+    #[test]
+    fn a_tap_is_not_a_scroll() {
+        let mut s = Scroll::default();
+        assert!(!s.update(Mouse { released: true, ..mouse_at(500.0, true, false) }, 300.0, 10.0), "down and up in one frame");
+        assert_eq!(s.offset, 0.0);
+    }
+
+    #[test]
+    fn a_long_press_fires_once_after_the_delay() {
+        let mut l = LongPress::default();
+        let p = vec2(5.0, 5.0);
+        assert!(!l.held(true, p, 1000.0, 8.0));
+        assert!(!l.held(true, p, 1000.0 + LONG_PRESS_MS - 1.0, 8.0));
+        assert!(l.held(true, p, 1000.0 + LONG_PRESS_MS, 8.0));
+        assert!(!l.held(true, p, 3000.0, 8.0), "once");
+        assert!(!l.held(false, p, 3001.0, 8.0));
+        assert!(!l.held(true, p, 4000.0, 8.0), "a new press starts again");
+        assert!(l.held(true, p, 4000.0 + LONG_PRESS_MS, 8.0));
+    }
+
+    #[test]
+    fn a_long_press_is_lost_when_the_finger_moves_or_lifts() {
+        let mut l = LongPress::default();
+        assert!(!l.held(true, vec2(0.0, 0.0), 0.0, 8.0));
+        assert!(!l.held(true, vec2(20.0, 0.0), 100.0, 8.0), "moved past the slop");
+        assert!(!l.held(true, vec2(0.0, 0.0), 2000.0, 8.0), "and stays lost until the finger lifts");
+        let mut l = LongPress::default();
+        assert!(!l.held(true, vec2(0.0, 0.0), 0.0, 8.0));
+        assert!(!l.held(false, vec2(0.0, 0.0), 300.0, 8.0));
+        assert!(!l.held(true, vec2(0.0, 0.0), 600.0, 8.0), "lifted before the delay");
+    }
+
+    #[test]
+    fn a_touch_screen_has_no_hover() {
+        let p = vec2(40.0, 50.0);
+        assert_eq!(touch_pos(true, true, false, p), p, "finger down");
+        assert_eq!(touch_pos(true, false, true, p), p, "the frame it lifts");
+        assert_eq!(touch_pos(true, false, false, p), Mouse::NONE.pos, "no finger");
+        assert_eq!(touch_pos(false, false, false, p), p, "a mouse hovers");
     }
 
     /// WCAG 2 contrast ratio between two opaque colours.
@@ -378,6 +681,22 @@ mod tests {
         assert_eq!(unit(960.0, 1080.0, PLAY_MIN_W), 1.5);
         assert_eq!(unit(264.0, 720.0, PLAY_MIN_W), 0.5);
         assert_eq!(unit(0.0, 0.0, PLAY_MIN_W), 0.0);
+    }
+
+    #[test]
+    fn a_touch_screen_never_goes_below_a_dp_per_unit() {
+        // 360, 411 and 480 dp wide phones at 2.625, 2.625 and 3.0 px per dp, in portrait and landscape.
+        for (w_dp, h_dp, density) in [(360.0, 800.0, 3.0), (411.0, 914.0, 2.625), (480.0, 1040.0, 3.0), (914.0, 411.0, 2.625), (800.0, 360.0, 3.0)] {
+            let (w, h) = (w_dp * density, h_dp * density);
+            let floor = MIN_DP_PER_UNIT * density;
+            for min_w in [PLAY_MIN_W, STATS_MIN_W] {
+                let u = unit_at(w, h, min_w, floor);
+                assert!(u >= floor && u / density >= MIN_DP_PER_UNIT - 1e-4, "{w_dp}x{h_dp} min_w {min_w}: {u}");
+            }
+        }
+        // A big window is as before: the floor only matters when the unit would be smaller.
+        assert_eq!(unit_at(1920.0, 1080.0, PLAY_MIN_W, 0.0), 1.5);
+        assert_eq!(unit_at(1920.0, 1080.0, PLAY_MIN_W, 1.0), 1.5);
     }
 
     #[test]

@@ -2,12 +2,14 @@ mod game;
 mod page;
 mod i18n;
 mod db;
+mod platform;
 mod record;
 mod staff;
 mod start;
 mod ui;
 mod midi;
 mod voice;
+#[cfg(not(target_os = "android"))]
 mod vosk_engine;
 
 use std::sync::LazyLock;
@@ -28,7 +30,10 @@ use midi::Midi;
 use voice::Voice;
 
 /// The speech engine. To swap it, implement `voice::SpeechEngine` in a new file and point this at its loader.
+#[cfg(not(target_os = "android"))]
 const ENGINE: voice::MakeEngine = vosk_engine::load;
+#[cfg(target_os = "android")]
+const ENGINE: voice::MakeEngine = || Err("voice answers are not available on Android".into());
 
 macro_rules! sounds {
     ($($n:literal)*) => { [$(include_bytes!(concat!("../assets/n", $n, ".ogg")) as &[u8],)* include_bytes!("../assets/coin.wav")] };
@@ -77,11 +82,17 @@ const HEADER_H: f32 = 32.0;
 /// window does. A narrower window shrinks the staff to keep it, a wider one has room to spare.
 const LOOKAHEAD: f32 = START_X + 3.3 * SPACING;
 
+/// Height of the row of seven note buttons under the staff or the page. On a touch screen held upright (`h > 1.5 w`)
+/// it is a band a thumb finds; otherwise a thin row, as on the desktop at any shape.
+fn key_row_h(w: f32, h: f32, row_w: f32, touch: bool) -> f32 {
+    if touch && h > 1.5 * w { (0.3 * h).min(2.4 * row_w / 7.0) } else { (0.16 * h).min(0.75 * row_w / 7.0) }
+}
+
 fn game_layout(w: f32, h: f32, both: bool, buttons: bool) -> GameLayout {
     let u = unit(w, h, PLAY_MIN_W);
     let (m, gap) = (18.0 * u, 9.0 * u);
     let kw = (w - 2.0 * m).max(0.0);
-    let kh = if buttons { (0.16 * h).min(0.75 * kw / 7.0) } else { 0.0 };
+    let kh = if buttons { key_row_h(w, h, kw, platform::touch()) } else { 0.0 };
     let below = if buttons { gap + kh } else { 0.0 };
     let (units, head) = (if both { 200.0 } else { 100.0 }, HEADER_H * u);
     // The staff takes the height or the width, whichever runs out first; the rest is dark space above and below.
@@ -105,32 +116,67 @@ struct PageLayout {
     ratio: f32,
     /// The buttons are a row under the sheet, not a column beside it.
     row: bool,
+    /// Measures per line.
+    measures: usize,
+    /// Where the paper shows, header excluded. `page` is taller than it when the page scrolls.
+    view: Rect,
+    /// How far the page can scroll, in pixels: 0 when the whole page fits (always, on the desktop).
+    max_scroll: f32,
 }
 
-fn page_layout(w: f32, h: f32, clef: usize, buttons: bool) -> PageLayout {
-    let column = page_fit(w, h, clef, buttons, false);
-    let row = page_fit(w, h, clef, buttons, true);
-    if buttons && row.ratio > column.ratio { row } else { column }
+/// Legible page on a touch screen: 8 dp between staff lines (7 units).
+const PAGE_MIN_DP_RATIO: f32 = 8.0 / 7.0;
+
+/// `touch` is the screen density on a touch screen, `None` on the desktop: there the page is always 5 measures
+/// per line, all in view; on a touch screen it takes as many measures per line as keep the staff lines
+/// `PAGE_MIN_DP_RATIO` apart and scrolls vertically (`page_scroll`).
+fn page_layout(w: f32, h: f32, clef: usize, buttons: bool, touch: Option<f32>) -> PageLayout {
+    let column = page_fit(w, h, clef, buttons, false, touch);
+    let row = page_fit(w, h, clef, buttons, true, touch);
+    let row_wins = if touch.is_some() { h > w } else { row.ratio > column.ratio };
+    if buttons && row_wins { row } else { column }
 }
 
-fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool) -> PageLayout {
+fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option<f32>) -> PageLayout {
     let u = unit(w, h, PLAY_MIN_W);
     let (m, gap) = (18.0 * u, 9.0 * u);
     let (iw, ih) = ((w - 2.0 * m).max(0.0), (h - 2.0 * m).max(0.0));
     let (hdr, pad) = (HEADER_H * u, 2.0 * page::PAD);
     // `below` is the height the row of buttons takes under the sheet.
-    let (kw, kh) = (if buttons && !row { 130.0 * u } else { 0.0 }, if buttons && row { (0.16 * h).min(0.75 * iw / 7.0) } else { 0.0 });
+    let (kw, kh) = (if buttons && !row { 130.0 * u } else { 0.0 }, if buttons && row { key_row_h(w, h, iw, platform::touch()) } else { 0.0 });
     let below = if row && buttons { gap + kh } else { 0.0 };
     let free = Rect::new(m, m, (iw - if kw > 0.0 { kw + m } else { 0.0 }).max(0.0), (ih - below).max(0.0));
-    let ratio = (free.w / (page::PAGE_W + pad)).min((free.h - hdr) / (page::page_h(clef) + pad)).max(0.0);
-    let (pw, ph, pad) = (page::PAGE_W * ratio, page::page_h(clef) * ratio, page::PAD * ratio);
-    let sheet_h = ph + 2.0 * pad + hdr;
+    let fit = |ms: usize| (free.w / (page::page_w(ms) + pad)).min((free.h - hdr) / (page::page_h(clef, ms) + pad)).max(0.0);
+    let (measures, ratio) = match touch {
+        None => (page::MEASURES, fit(page::MEASURES)),
+        Some(density) => {
+            let (min_px, by_width) = (PAGE_MIN_DP_RATIO * density, |ms: usize| free.w / (page::page_w(ms) + pad));
+            let ms = (1..=page::MEASURES).rev().find(|&ms| by_width(ms) >= min_px).unwrap_or(1);
+            // Never smaller than legible: what does not fit in height scrolls.
+            (ms, by_width(ms).min(fit(ms).max(min_px)).max(0.0))
+        }
+    };
+    let (pw, ph, pad) = (page::page_w(measures) * ratio, page::page_h(clef, measures) * ratio, page::PAD * ratio);
+    let sheet_h = (ph + 2.0 * pad + hdr).min(free.h);
     let sheet_top = m + ((ih - sheet_h - below) / 2.0).max(0.0);
     let x = free.x + (free.w - pw) / 2.0;
     let top = Rect::new(x - pad, sheet_top, pw + 2.0 * pad, hdr);
     let page = Rect::new(x, top.bottom() + pad, pw, ph);
+    let view = Rect::new(x - pad, top.bottom(), pw + 2.0 * pad, (sheet_h - hdr).max(0.0));
+    let max_scroll = (ph + 2.0 * pad - view.h).max(0.0);
+    let max_scroll = if max_scroll < 0.5 { 0.0 } else { max_scroll };
     let keys = if row { Rect::new(m, sheet_top + sheet_h + gap, iw, kh) } else { Rect::new((w - m - kw).max(0.0), m, kw, ih) };
-    PageLayout { top, page, keys, free, ratio, row }
+    PageLayout { top, page, keys, free, ratio, row, measures, view, max_scroll }
+}
+
+/// How far the page is scrolled (pixels) to keep the cursor's line in view: that line sits at the top of the view,
+/// or second when three lines fit. shortcut: it jumps a line at a time, easing needs a frame state.
+fn page_scroll(cursor: usize, per_line: usize, line_px: f32, view_h: f32, max_scroll: f32) -> f32 {
+    if max_scroll <= 0.0 || line_px <= 0.0 {
+        return 0.0;
+    }
+    let lead = usize::from(view_h >= 3.0 * line_px);
+    ((cursor / per_line.max(1)).saturating_sub(lead) as f32 * line_px).clamp(0.0, max_scroll)
 }
 
 /// Legible page: 10 px between staff lines (7 units).
@@ -141,13 +187,13 @@ const PAGE_MIN_RATIO: f32 = 10.0 / 7.0;
 fn page_window_size(clef: usize, w: f32, h: f32) -> Option<(f32, f32)> {
     let (mut tw, mut th) = (w.max(1.0), h.max(1.0));
     for _ in 0..16 {
-        let l = page_layout(tw, th, clef, true);
+        let l = page_layout(tw, th, clef, true, None);
         if l.ratio >= PAGE_MIN_RATIO {
             break;
         }
         let pad = 2.0 * page::PAD;
-        tw += ((page::PAGE_W + pad) * PAGE_MIN_RATIO - l.free.w).max(0.0);
-        th += ((page::page_h(clef) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
+        tw += ((page::page_w(page::MEASURES) + pad) * PAGE_MIN_RATIO - l.free.w).max(0.0);
+        th += ((page::page_h(clef, page::MEASURES) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
     }
     (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
 }
@@ -231,6 +277,8 @@ struct History {
     /// Each row with its display columns, built once when the screen opens; `None` when the database is unavailable.
     rows: Option<Vec<([String; 5], HistoryRow)>>,
     scroll: f32,
+    /// Drag-to-scroll with a finger (touch only); `scroll` stays the position the wheel and the drawing use.
+    drag: ui::Scroll,
 }
 
 /// Milliseconds since the first call, from a monotonic clock that never jumps back.
@@ -376,7 +424,7 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
         segmented(f, Mouse::now(), bar, &names, &mut st.tab, u);
     }
     let back = Rect::new(w - pad - 140.0 * u, pad / 2.0 + 4.0 * u, 140.0 * u, head_h - 8.0 * u);
-    if button_hint(f, Mouse::now(), back, tr.home, tr.esc, 18.0 * u, false) || is_key_pressed(KeyCode::Escape) {
+    if button_hint(f, Mouse::now(), back, tr.home, tr.esc, 18.0 * u, false) || platform::escape_pressed() {
         return Some(Screen::Start);
     }
     None
@@ -385,12 +433,21 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
 /// The games, newest first, scrolled with the wheel.
 fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
     let (u, f) = (unit(screen_width(), screen_height(), STATS_MIN_W), &a.fonts);
-    let (pad, row_h, fs) = (24.0 * u, 44.0 * u, 18.0 * u);
+    // On a narrow screen (a phone held upright: the unit is at its floor there) a row takes two lines.
+    let narrow = list.w < 700.0 * u;
+    let (pad, row_h, fs) = (24.0 * u, if narrow { 64.0 * u } else { 44.0 * u }, if narrow { 16.0 * u } else { 18.0 * u });
     let unavailable = hist.rows.is_none();
     let rows = hist.rows.as_deref().unwrap_or_default();
     let scroll = &mut hist.scroll;
     let content_h = rows.len() as f32 * row_h;
     *scroll = clamp_scroll(*scroll - mouse_wheel().1 * 3.0 * row_h, content_h, list.h);
+    if platform::touch() {
+        hist.drag.offset = *scroll;
+        let m = Mouse::raw();
+        let inside = list.contains(m.pos) || hist.drag.dragging();
+        hist.drag.update(if inside { m } else { Mouse::NONE }, content_h - list.h, 8.0 * platform::density());
+        *scroll = hist.drag.offset;
+    }
     // Only the visible rows are measured and drawn.
     let first = (*scroll / row_h) as usize;
     let last = (((*scroll + list.h) / row_h).ceil() as usize).min(rows.len());
@@ -402,11 +459,27 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
             draw_rectangle(list.x, y, list.w, row_h, SURFACE);
         }
         let (mid, dim) = (y + row_h / 2.0, if r.finished { TEXT } else { TEXT_DIM });
+        let mark = if r.record { ACCENT } else { TEXT_DIM };
+        if narrow {
+            // Line 1: date, then score and record mark on the right; line 2: what was played and for how long.
+            let (l1, l2, right) = (y + 0.32 * row_h, y + 0.72 * row_h, list.right() - pad / 2.0);
+            text(&f.regular, &c[0], list.x + pad / 2.0, l1, fs, TEXT_DIM);
+            let (star, rest) = c[4].strip_prefix('★').map_or((false, c[4].as_str()), |r| (true, r.trim_start()));
+            let mut x = right - text_width(&f.bold, rest, fs);
+            text(&f.bold, rest, x, l1, fs, mark);
+            if star {
+                x -= 1.4 * fs;
+                draw_star(x + 0.5 * fs, l1, 0.5 * fs, mark);
+            }
+            text_right(&f.bold, &c[3], x - 0.6 * fs, l1, fs, dim);
+            text(&f.regular, &c[1], list.x + pad / 2.0, l2, 0.9 * fs, dim);
+            text_right(&f.regular, &c[2], right, l2, 0.9 * fs, TEXT_DIM);
+            continue;
+        }
         text(&f.regular, &c[0], col_x(0) + pad / 2.0, mid, fs, TEXT_DIM);
         text(&f.regular, &c[1], col_x(1), mid, fs, dim);
         text(&f.regular, &c[2], col_x(2), mid, fs, TEXT_DIM);
         text_right(&f.bold, &c[3], col_x(3) + 3.0 * fs, mid, fs, dim);
-        let mark = if r.record { ACCENT } else { TEXT_DIM };
         let mx = list.x + list.w * 0.8;
         // The UI font has no ★: draw it.
         match c[4].strip_prefix('★') {
@@ -512,10 +585,32 @@ fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &st
     if again || enter_pressed() {
         return Some(true);
     }
-    (home || is_key_pressed(KeyCode::Escape)).then_some(false)
+    (home || platform::escape_pressed()).then_some(false)
 }
 
 /// A game (stream or page) is running: the microphone listens and the metronome ticks only then.
+/// The app was paused during a game: it is abandoned like Escape does (saved only with answers). Pausing is not a
+/// frame: the game clock would have run on, a stream game would end by itself and a page chronometer would count it.
+fn abandon_on_pause(db: &Db, screen: &mut Screen, paused: bool) {
+    if !paused {
+        return;
+    }
+    match screen {
+        Screen::Game(g, preset) if !g.stopped => {
+            if !g.answers.is_empty() {
+                record(db, g, *preset, false);
+            }
+        }
+        Screen::Page(g, preset) if !g.finished() => {
+            if !g.answers.is_empty() {
+                record_page(db, g, *preset, false, now_ms());
+            }
+        }
+        _ => return,
+    }
+    *screen = Screen::Start;
+}
+
 fn listens(screen: &Screen) -> bool {
     match screen {
         Screen::Game(g, _) => !g.stopped,
@@ -533,8 +628,8 @@ struct Remote {
     piano: bool,
 }
 
-fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, remote: Remote) -> Option<Screen> {
-    if is_key_pressed(KeyCode::Escape) && !g.stopped {
+fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, remote: Remote, downs: &[Vec2]) -> Option<Screen> {
+    if platform::escape_pressed() && !g.stopped {
         if !g.answers.is_empty() {
             record(db, g, preset, false);
         }
@@ -560,14 +655,15 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
     let (score, time) = (g.score.to_string(), remaining_label(remaining));
     header(&a.fonts, l.top, (tr.score, &score), (tr.time, &time), "0:00", time_bar_alarm(remaining), u);
     draw_zone(&a.fonts, g, &notes, l.band, l.ratio);
-    let m = if mouse_enabled(g.stopped, g.elapsed_ms()) { Mouse::now() } else { Mouse::NONE };
+    let enabled = mouse_enabled(g.stopped, g.elapsed_ms());
+    let (m, downs) = if enabled { (Mouse::now(), downs) } else { (Mouse::NONE, &[][..]) };
     // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if g.stopped { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
     let voiced = remote.voiced.filter(|_| !g.stopped);
     let keyboard = remote.played.filter(|_| !g.stopped).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     for (k, (k_rect, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
         let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
-        if !remote.piano && note_button(&a.fonts, m, k_rect, name, KEY_LABELS[k], lit, 0.35 * l.keys.h) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(&a.fonts, m, downs, k_rect, name, KEY_LABELS[k], lit, 0.35 * k_rect.h.min(k_rect.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -582,7 +678,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
 }
 
 /// Same frame order as `game_screen`: the answer remembered from the last frame, drawing, then the note buttons.
-fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, remote: Remote) -> Option<Screen> {
+fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, remote: Remote, downs: &[Vec2]) -> Option<Screen> {
     let now = now_ms();
     let quit = |g: &PageGame| {
         if !g.answers.is_empty() {
@@ -590,7 +686,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         }
         Some(Screen::Start)
     };
-    if is_key_pressed(KeyCode::Escape) && !g.finished() {
+    if platform::escape_pressed() && !g.finished() {
         return quit(g);
     }
     if let Some((right, n)) = g.apply_key(now) {
@@ -602,12 +698,20 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         }
     }
     let (w, h) = (screen_width(), screen_height());
-    let (u, l, f) = (unit(w, h, PLAY_MIN_W), page_layout(w, h, g.settings.clef, !remote.piano), &a.fonts);
+    let (u, l, f) = (unit(w, h, PLAY_MIN_W), page_layout(w, h, g.settings.clef, !remote.piano, platform::touch().then(platform::density)), &a.fonts);
     let done = g.finished();
-    let m = if mouse_enabled(done, g.elapsed_ms(now)) { Mouse::now() } else { Mouse::NONE };
+    let enabled = mouse_enabled(done, g.elapsed_ms(now));
+    let (m, downs) = if enabled { (Mouse::now(), downs) } else { (Mouse::NONE, &[][..]) };
     let (notes, time) = (format!("{}/{}", g.cursor, g.total()), chrono_label(g.elapsed_ms(now)));
+    let clef = g.settings.clef;
+    let scroll = page_scroll(g.cursor, l.measures * page::NOTES_PER_MEASURE, page::line_h(clef) * l.ratio, l.view.h, l.max_scroll);
+    draw_page(f, g, Rect { y: l.page.y - scroll, ..l.page }, l.ratio, l.measures);
+    if l.max_scroll > 0.0 {
+        // The page is not clipped: cover what spills over the header and under the view.
+        draw_rectangle(0.0, 0.0, w, l.view.y, BG);
+        draw_rectangle(0.0, l.view.bottom(), w, h - l.view.bottom(), BG);
+    }
     header(f, l.top, (tr.notes_label, &notes), (tr.time, &time), "00:00", false, u);
-    draw_page(f, g, l.page, l.ratio);
     // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if done { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
     let voiced = remote.voiced.filter(|_| !done);
@@ -620,7 +724,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
             Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0))
         };
         let lit = !done && is_key_down(NOTE_KEYS[k]);
-        if !remote.piano && note_button(f, m, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(f, m, downs, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -671,7 +775,14 @@ async fn main() {
     let mut screen = Screen::Start;
     let mut voice: Option<Voice> = None;
     let mut midi: Option<Midi> = None;
+    let mut pointers = Pointers::new();
+    platform::init();
+    let mut game_screen_on = false;
     loop {
+        if listens(&screen) != game_screen_on {
+            game_screen_on = !game_screen_on;
+            platform::set_game_screen(game_screen_on);
+        }
         let want_voice = db.flag_or("voice", true);
         if want_voice != voice.is_some() {
             voice = want_voice.then(|| Voice::start(ENGINE));
@@ -704,11 +815,13 @@ async fn main() {
         }
         let size = vec2(screen_width(), screen_height());
         draw_rectangle(0.0, 0.0, size.x, size.y, BG);
+        let downs = pointers.downs(Mouse::now());
+        abandon_on_pause(&db, &mut screen, pointers.minimized());
         let next = match &mut screen {
             Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::Stats(st) => stats_screen(&a, tr, st),
-            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, remote),
-            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, remote),
+            Screen::Game(g, preset) => game_screen(&mut a, tr, &db, g, *preset, remote, &downs),
+            Screen::Page(g, preset) => page_screen(&mut a, tr, &db, g, *preset, remote, &downs),
         };
         if let Some(next) = next {
             screen = next;
@@ -721,6 +834,7 @@ async fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn libvosk_is_linked() {
         vosk::set_log_level(vosk::LogLevel::Error);
@@ -728,7 +842,7 @@ mod tests {
 
     #[test]
     fn game_layout_sane() {
-        for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
+        for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0), (1080.0, 2272.0), (2272.0, 1080.0), (945.0, 2100.0)] {
             for (both, buttons) in [(false, false), (false, true), (true, false), (true, true)] {
                 let l = game_layout(w, h, both, buttons);
                 assert!(buttons || l.keys.h == 0.0);
@@ -736,6 +850,19 @@ mod tests {
                 assert!(view_w(&l).is_finite() && view_w(&l) >= LOOKAHEAD - 1e-3);
             }
         }
+    }
+
+    #[test]
+    fn a_phone_held_upright_gets_thumb_sized_note_buttons() {
+        // 411 x 914 dp at 2.625 px per dp: the seven buttons are at least 48 dp wide and tall.
+        let d = 2.625;
+        let kw = 411.0 * d - 2.0 * 18.0 * d;
+        let h = key_row_h(411.0 * d, 914.0 * d, kw, true);
+        assert!(h >= 48.0 * d && kw / 7.0 >= 48.0 * d, "{:?}", (kw / 7.0 / d, h / d));
+        // Sideways it is a thin row, still tall enough for a finger.
+        assert!(key_row_h(914.0 * d, 411.0 * d, 700.0 * d, true) >= 48.0 * d);
+        // The desktop never gets the tall band, whatever the shape.
+        assert_eq!(key_row_h(400.0, 1000.0, 360.0, false), (0.16f32 * 1000.0).min(0.75 * 360.0 / 7.0));
     }
 
     #[test]
@@ -762,9 +889,9 @@ mod tests {
     fn page_layout_sane() {
         for (w, h) in [(0.0, 0.0), (0.0, 720.0), (1.0, 1.0), (220.0, 720.0), (320.0, 200.0), (1280.0, 720.0), (3840.0, 2160.0), (3840.0, 400.0), (800.0, 2000.0)] {
             for (clef, buttons) in (0..3).flat_map(|c| [(c, false), (c, true)]) {
-                let l = page_layout(w, h, clef, buttons);
+                let l = page_layout(w, h, clef, buttons, None);
                 assert!(l.ratio.is_finite() && l.ratio >= 0.0, "{w}x{h} {clef}");
-                assert!((l.page.w - page::PAGE_W * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef) * l.ratio).abs() < 0.01);
+                assert!((l.page.w - page::page_w(5) * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef, 5) * l.ratio).abs() < 0.01 && l.measures == 5 && l.max_scroll == 0.0);
                 for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
                 // The header sits on the page's paper, and the sheet stays clear of the buttons.
                 let clear = if l.row { l.page.bottom() + page::PAD * l.ratio <= l.keys.y + 0.5 } else { l.page.right() <= l.keys.x + 0.5 };
@@ -778,13 +905,42 @@ mod tests {
     fn page_buttons_go_where_the_page_is_bigger() {
         for clef in 0..3 {
             // 16:9: a column beside the sheet, as before.
-            assert!(!page_layout(1280.0, 720.0, clef, true).row, "{clef}");
-            assert!(!page_layout(1920.0, 1080.0, clef, true).row, "{clef}");
+            assert!(!page_layout(1280.0, 720.0, clef, true, None).row, "{clef}");
+            assert!(!page_layout(1920.0, 1080.0, clef, true, None).row, "{clef}");
         }
         // A half screen: the row under the sheet gives a bigger page than a column squeezing it.
-        let l = page_layout(960.0, 1080.0, 0, true);
-        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, true, false).ratio);
-        assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, false).row);
+        let l = page_layout(960.0, 1080.0, 0, true, None);
+        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, true, false, None).ratio);
+        assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, false, None).row);
+    }
+
+    #[test]
+    fn a_phone_page_is_legible_and_scrolls() {
+        let d = 2.625;
+        for clef in 0..3 {
+            // 411 x 914 dp upright: fewer measures per line, the buttons in a row, staff lines at least 8 dp apart.
+            let l = page_layout(411.0 * d, 914.0 * d, clef, true, Some(d));
+            assert!(l.row && l.measures < 5 && l.ratio * 7.0 >= 8.0 * d - 0.01, "{clef} {} {}", l.measures, l.ratio * 7.0 / d);
+            assert!(l.max_scroll > 0.0 && l.page.w <= 411.0 * d && l.view.bottom() <= l.keys.y + 0.5 && l.view.h > 0.0);
+            // Sideways: the buttons in a column, still legible.
+            let l = page_layout(914.0 * d, 411.0 * d, clef, true, Some(d));
+            assert!(!l.row && l.ratio * 7.0 >= 8.0 * d - 0.01 && l.view.right() <= l.keys.x + 0.5, "{clef}");
+            assert!(l.max_scroll > 0.0 && l.view.bottom() <= 411.0 * d + 0.5);
+        }
+        // A 384 dp wide phone (1080 px at 450 dpi) still gets two measures a line, not one.
+        assert_eq!(page_layout(1080.0, 2340.0, 0, true, Some(450.0 / 160.0)).measures, 2);
+    }
+
+    #[test]
+    fn the_page_scrolls_with_the_cursor() {
+        // 8 lines of 100 px, 450 px of view (4 lines + a bit), 800 px of page to scroll through, 16 notes a line.
+        let at = |cursor| page_scroll(cursor, 16, 100.0, 450.0, 350.0);
+        assert_eq!([at(0), at(15), at(16), at(32), at(48)], [0.0, 0.0, 0.0, 100.0, 200.0]);
+        assert_eq!([at(112), at(119), at(120)], [350.0, 350.0, 350.0]);
+        // Two lines or less in view: the current line sits at the top.
+        assert_eq!(page_scroll(32, 16, 200.0, 250.0, 1000.0), 400.0);
+        // Nothing to scroll: still.
+        assert_eq!(page_scroll(90, 16, 100.0, 450.0, 0.0), 0.0);
     }
 
     #[test]
@@ -793,7 +949,7 @@ mod tests {
             for (w, h) in [(1280.0, 720.0), (800.0, 600.0), (2000.0, 300.0)] {
                 let (tw, th) = page_window_size(clef, w, h).unwrap();
                 assert!(tw >= w && th >= h);
-                assert!(page_layout(tw, th, clef, true).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
+                assert!(page_layout(tw, th, clef, true, None).ratio >= PAGE_MIN_RATIO - 1e-3, "{clef} {w}x{h} -> {tw}x{th}");
             }
             assert_eq!(page_window_size(clef, 3840.0, 2160.0), None);
         }
@@ -829,6 +985,24 @@ mod tests {
         p = Box::new(PageGame::new(Settings::default(), None, 0.0, 0));
         p.cursor = p.total();
         assert!(!listens(&Screen::Page(p, Some(1))));
+    }
+
+    #[test]
+    fn a_pause_abandons_a_running_game_only() {
+        let db = Db::disabled();
+        let game = || Screen::Game(Box::new(Game::new(Settings::default(), None, 1000.0, 0.0, 0)), None);
+        let page = || Screen::Page(Box::new(PageGame::new(Settings::default(), None, 0.0, 0)), None);
+        for mut s in [game(), page()] {
+            abandon_on_pause(&db, &mut s, false);
+            assert!(listens(&s), "no pause, no change");
+            abandon_on_pause(&db, &mut s, true);
+            assert!(matches!(s, Screen::Start));
+        }
+        let mut done = Box::new(PageGame::new(Settings::default(), None, 0.0, 0));
+        done.cursor = done.total();
+        let mut s = Screen::Page(done, None);
+        abandon_on_pause(&db, &mut s, true);
+        assert!(matches!(s, Screen::Page(..)), "a finished page keeps its end panel");
     }
 
     #[test]

@@ -8,6 +8,13 @@ cpal = "0.18"
 macroquad = { version = "0.4.16", features = ["audio"] }
 midir = "0.11"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+# Speech: no engine on Android, so libvosk is neither built nor linked there (see build.rs).
+# midir (and later cpal) read the Android context from ndk-context, which nothing initialises for us: platform::init does.
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1.1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 vosk = "0.3.1"
 
 # quad-alsa-sys 0.3.2 (macroquad's audio) minus its `links = "alsa"` line, which Cargo
