@@ -21,6 +21,7 @@ vosk = "0.3.1"
 # refuses next to cpal's alsa-sys (same `links` value). Both only declare libasound functions.
 [patch.crates-io]
 quad-alsa-sys = { path = "patches/quad-alsa-sys" }
+quad-snd = { path = "patches/quad-snd" }
 
 [profile.release]
 lto = true
