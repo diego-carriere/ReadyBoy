@@ -468,15 +468,23 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
     let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
     let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
-    // What fits is centred in height (a negative shift) instead of stuck to the top.
-    let shift = if max_scroll > 0.0 { st.scroll.offset } else { -(h - content_h * u).max(0.0) / 2.0 };
-    set_view(shift, owned);
-    if shift != 0.0 {
-        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, shift, w, h));
-        cam.zoom.y = -cam.zoom.y; // it is made for y up; the screen is y down
-        set_camera(&cam);
-    }
-    let m = if matches!(open, Open::Dialog | Open::Field) { Mouse::NONE } else { Mouse::now() };
+    // What fits is spread over the height: the title row stays on top, GO and the best score at the bottom, and
+    // the presets and settings are centred between them (a scrolled screen moves as one).
+    let spare = if max_scroll > 0.0 { 0.0 } else { (h - content_h * u).max(0.0) };
+    let scrolled = if max_scroll > 0.0 { st.scroll.offset } else { 0.0 };
+    // Looks at the screen from `shift` down: the camera, and the mouse in what is drawn.
+    let place = |shift: f32| {
+        set_view(shift, owned);
+        if shift != 0.0 {
+            let mut cam = Camera2D::from_display_rect(Rect::new(0.0, shift, w, h));
+            cam.zoom.y = -cam.zoom.y; // it is made for y up; the screen is y down
+            set_camera(&cam);
+        } else {
+            set_default_camera();
+        }
+        if matches!(open, Open::Dialog | Open::Field) { Mouse::NONE } else { Mouse::now() }
+    };
+    let m = place(scrolled);
     let x0 = (w - cw) / 2.0;
     let row = |y: f32, rh: f32| Rect::new(x0, y * u, cw, rh * u);
     let mut next = None;
@@ -501,6 +509,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
     let label = |x: f32, y: f32, s: &str| text(&f.regular, &s.to_uppercase(), x, (y + 11.0) * u, 14.0 * u, TEXT_DIM);
 
+    let m = place(scrolled - spare / 2.0);
     label(x0, 80.0, tr.presets);
     // One line of presets between two arrows (a swipe also moves it), and under it the actions on the selected preset.
     let (k, gap, bh) = (fl.per_line, 10.0 * u, block_h(u));
@@ -692,6 +701,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let current = active(st.selected, &presets, &st.settings);
     // The metronome belongs to neither game type: it sits on the GO row, which rises under the header when closed.
     let (metro_y, go_y) = fl.go_row(st.open);
+    let m = place(scrolled - spare);
     slider(f, m, Rect::new(x0, metro_y * u, fl.colw * u, 70.0 * u), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     let go = Rect::new(x0 + cw - 170.0 * u, go_y * u, 170.0 * u, 62.0 * u);
     let value = best_label(st.best(db, current));
