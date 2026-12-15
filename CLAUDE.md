@@ -16,7 +16,8 @@ cargo run --release                             # standalone binary: target/rele
 cargo test                                      # all tests are headless
 cargo test game::tests::wraps                   # a single test
 cargo clippy --all-targets                      # warning-free today
-tools/extract_assets.sh path/to/solfaread.apk   # regenerate assets/ (needs unzip, ffmpeg; keeps only the sounds and the icons)
+tools/extract_assets.sh path/to/solfaread.apk   # regenerate the sounds of assets/ (needs unzip, ffmpeg; the icons are not extracted)
+tools/make_icon.sh                              # regenerate the app icon (assets/icon*.rgba and the Android foreground) from tools/icon/icon.svg; needs google-chrome, ffmpeg and python3 with PIL; run only when the design changes
 ALSA_CONFIG_PATH=/dev/null target/release/readyboy   # check the game still runs with no audio device
 target/release/readyboy record [--rhythm] recordings/dev   # record voice clips (see src/record.rs)
 tools/build_android.sh                          # debug-signed APK (arm64-v8a, x86_64): target/android/readyboy.apk; needs the Android SDK/NDK and Rust targets named at the top of the script (no Gradle, no cargo-apk); no voice on Android
