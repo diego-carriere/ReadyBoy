@@ -16,11 +16,14 @@ use crate::stats::{StatsData, StatsGame};
 pub const HISTORY_LIMIT: usize = 500;
 pub const MAX_PRESETS: usize = 16;
 /// The presets a new database starts with: (name, clef, low, high); all streams, third, 2 min, normal speed.
-pub const DEFAULT_PRESETS: [(&str, usize, u8, u8); 9] = [
-    ("easy G", 0, 16, 22), ("medium G", 0, 16, 28), ("hard G", 0, 12, 32),
-    ("easy F", 1, 10, 16), ("medium F", 1, 4, 16), ("hard F", 1, 0, 20),
-    ("easy G+F", 2, 12, 19), ("medium G+F", 2, 4, 28), ("hard G+F", 2, 0, 32),
+pub const DEFAULT_PRESETS: [(&str, usize, u8, u8, u8, u8); 12] = [
+    ("easy G", 0, 16, 22, 40, 0), ("medium G", 0, 16, 28, 20, 0), ("hard G", 0, 12, 32, 10, 10),
+    ("easy F", 1, 10, 16, 40, 0), ("medium F", 1, 4, 16, 20, 0), ("hard F", 1, 0, 20, 10, 10),
+    ("easy G+F", 2, 12, 19, 40, 0), ("medium G+F", 2, 4, 28, 20, 0), ("hard G+F", 2, 0, 32, 10, 10),
+    ("expert G", 0, 12, 32, 10, 30), ("expert F", 1, 0, 20, 10, 30), ("expert G+F", 2, 0, 32, 10, 30),
 ];
+/// Presets of the first nine entries of `DEFAULT_PRESETS` existed before schema 4: it gives them their shares.
+const OLD_PRESETS: usize = 9;
 
 /// A record: (score, time in ms, page games only).
 pub type Best = (i32, Option<i64>);
@@ -77,6 +80,16 @@ const MIGRATE_V3: &str = "
     CREATE INDEX games_by_settings ON games (finished, preset_id, kind, clef, low, high, interval, duration_ms, max_speed, score);
     PRAGMA user_version = 3;";
 
+/// Schema 4: the shares of half and eighth notes. Games before it were all quarter notes, hence the 0 defaults.
+const MIGRATE_V4: &str = "
+    ALTER TABLE presets ADD COLUMN half INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE presets ADD COLUMN eighth INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE games ADD COLUMN half INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE games ADD COLUMN eighth INTEGER NOT NULL DEFAULT 0;
+    DROP INDEX games_by_settings;
+    CREATE INDEX games_by_settings ON games (finished, preset_id, kind, clef, low, high, interval, half, eighth, duration_ms, max_speed, score);
+    PRAGMA user_version = 4;";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
     pub id: i64,
@@ -84,11 +97,13 @@ pub struct Preset {
     pub settings: Settings,
 }
 
+fn default_settings(&(_, clef, low, high, half, eighth): &(&str, usize, u8, u8, u8, u8)) -> Settings {
+    Settings { clef, low, high, half, eighth, ..Settings::default() }
+}
+
 fn default_presets() -> Vec<Preset> {
     let ids = 1..;
-    ids.zip(DEFAULT_PRESETS)
-        .map(|(id, (name, clef, low, high))| Preset { id, name: name.into(), settings: Settings { clef, low, high, ..Settings::default() } })
-        .collect()
+    ids.zip(DEFAULT_PRESETS.iter()).map(|(id, p)| Preset { id, name: p.0.into(), settings: default_settings(p) }).collect()
 }
 
 /// `conn` is `None` when nothing is saved. Settings and presets are read from caches, loaded once and written
@@ -160,7 +175,7 @@ fn narrow<T: TryFrom<i64>>(v: Option<i64>, min: i64, max: i64, default: T) -> T 
     v.and_then(|v| T::try_from(v.clamp(min, max)).ok()).unwrap_or(default)
 }
 
-fn settings_from([kind, clef, low, high, interval, duration_ms, max_speed]: [Option<i64>; 7]) -> Settings {
+fn settings_from([kind, clef, low, high, interval, duration_ms, max_speed, half, eighth]: [Option<i64>; 9]) -> Settings {
     let d = Settings::default();
     let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
     Settings {
@@ -171,7 +186,8 @@ fn settings_from([kind, clef, low, high, interval, duration_ms, max_speed]: [Opt
         interval: narrow(interval, 0, 255, d.interval),
         duration_ms: narrow(duration_ms, min, max, d.duration_ms),
         max_speed: narrow(max_speed, min, max, d.max_speed),
-        ..d
+        half: narrow(half, 0, 255, d.half),
+        eighth: narrow(eighth, 0, 255, d.eighth),
     }
     .clamped()
 }
@@ -182,12 +198,12 @@ fn int(v: Value) -> Option<i64> {
 }
 
 fn load_presets(c: &Connection) -> rusqlite::Result<Vec<Preset>> {
-    let q = "SELECT id, name, kind, clef, low, high, interval, duration_ms, max_speed FROM presets ORDER BY id";
+    let q = "SELECT id, name, kind, clef, low, high, interval, duration_ms, max_speed, half, eighth FROM presets ORDER BY id";
     c.prepare(q)?
         .query_map([], |r| {
             let v = |i| r.get::<_, Value>(i).map(int);
             let name = match r.get::<_, Value>(1)? { Value::Text(t) => t, Value::Integer(i) => i.to_string(), _ => String::new() };
-            Ok(Preset { id: r.get(0)?, name, settings: settings_from([v(2)?, v(3)?, v(4)?, v(5)?, v(6)?, v(7)?, v(8)?]) })
+            Ok(Preset { id: r.get(0)?, name, settings: settings_from([v(2)?, v(3)?, v(4)?, v(5)?, v(6)?, v(7)?, v(8)?, v(9)?, v(10)?]) })
         })?
         .collect()
 }
@@ -196,10 +212,25 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.busy_timeout(Duration::from_millis(1000))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => tx.execute_batch(&[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3].concat())?,
-        1 => tx.execute_batch(&[MIGRATE_V2, MIGRATE_V3].concat())?,
-        2 => tx.execute_batch(MIGRATE_V3)?,
-        3 => return Ok(tx.commit()?),
+        0 => tx.execute_batch(&[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4].concat())?,
+        1 => tx.execute_batch(&[MIGRATE_V2, MIGRATE_V3, MIGRATE_V4].concat())?,
+        2 => tx.execute_batch(&[MIGRATE_V3, MIGRATE_V4].concat())?,
+        3 => {
+            tx.execute_batch(MIGRATE_V4)?;
+            // The nine presets of schema 3 get their shares (when still as made: same name and notes); the experts are new.
+            for p in &DEFAULT_PRESETS[..OLD_PRESETS] {
+                let s = default_settings(p);
+                tx.execute(
+                    "UPDATE presets SET half = ?1, eighth = ?2 WHERE name = ?3 AND clef = ?4 AND low = ?5 AND high = ?6",
+                    params![s.half, s.eighth, p.0, s.clef as i64, s.low, s.high],
+                )?;
+            }
+            for p in &DEFAULT_PRESETS[OLD_PRESETS..] {
+                insert_preset(&tx, None, p.0, &default_settings(p))?;
+            }
+            return Ok(tx.commit()?);
+        }
+        4 => return Ok(tx.commit()?),
         v => return Err(format!("schema version {v} is newer than this game").into()),
     }
     for p in default_presets() {
@@ -211,8 +242,8 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 /// `id` `None` lets SQLite number the row.
 fn insert_preset(c: &Connection, id: Option<i64>, name: &str, s: &Settings) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO presets (id, name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, name, s.kind as i64, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed],
+        "INSERT INTO presets (id, name, kind, clef, low, high, interval, duration_ms, max_speed, half, eighth) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![id, name, s.kind as i64, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.half, s.eighth],
     )?;
     Ok(())
 }
@@ -291,12 +322,12 @@ impl Db {
     }
 
     pub fn load_settings(&self) -> Settings {
-        settings_from(["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed"].map(|k| self.setting(k)))
+        settings_from(["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed", "half", "eighth"].map(|k| self.setting(k)))
     }
 
-    /// One transaction: a single commit instead of seven.
+    /// One transaction: a single commit instead of nine.
     pub fn save_settings(&self, s: &Settings) {
-        let rows = [("kind", s.kind as i64), ("clef", s.clef as i64), ("low", s.low.into()), ("high", s.high.into()), ("interval", s.interval.into()), ("duration_ms", s.duration_ms.into()), ("max_speed", s.max_speed.into())];
+        let rows = [("kind", s.kind as i64), ("clef", s.clef as i64), ("low", s.low.into()), ("high", s.high.into()), ("interval", s.interval.into()), ("duration_ms", s.duration_ms.into()), ("max_speed", s.max_speed.into()), ("half", s.half.into()), ("eighth", s.eighth.into())];
         self.cache.borrow_mut().extend(rows.map(|(k, v)| (k.to_owned(), v)));
         if let Some(c) = &self.conn {
             logged((|| {
@@ -316,8 +347,8 @@ impl Db {
             let tx = conn.unchecked_transaction()?;
             let s = &g.settings;
             tx.execute(
-                "INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished, kind, elapsed_ms, preset_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![g.started_at, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, g.score, g.finished, s.kind as i64, g.elapsed_ms, g.preset_id],
+                "INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished, kind, elapsed_ms, preset_id, half, eighth) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![g.started_at, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, g.score, g.finished, s.kind as i64, g.elapsed_ms, g.preset_id, s.half, s.eighth],
             )?;
             let id = tx.last_insert_rowid();
             {
@@ -337,9 +368,9 @@ impl Db {
     /// (always NULL in stream).
     pub fn best(&self, s: &Settings, preset: Option<i64>) -> Option<Best> {
         let q = "SELECT score, elapsed_ms FROM games WHERE finished = 1 AND preset_id IS ?8 AND kind = ?7 AND clef = ?1 AND low = ?2
-                 AND high = ?3 AND interval = ?4 AND (kind = 1 OR (duration_ms = ?5 AND max_speed = ?6))
+                 AND high = ?3 AND interval = ?4 AND half = ?9 AND eighth = ?10 AND (kind = 1 OR (duration_ms = ?5 AND max_speed = ?6))
                  ORDER BY score DESC, elapsed_ms ASC LIMIT 1";
-        let params = params![s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.kind as i64, preset];
+        let params = params![s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.kind as i64, preset, s.half, s.eighth];
         let row = self.conn.as_ref()?.query_row(q, params, |r| Ok((r.get(0)?, r.get(1)?)));
         logged(match row {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -352,7 +383,7 @@ impl Db {
         // Record ids are computed in one pass over the finished games, then matched with the newest rows.
         let q = "WITH best AS (
                     SELECT id FROM (SELECT id, ROW_NUMBER() OVER (
-                        PARTITION BY preset_id, kind, clef, low, high, interval,
+                        PARTITION BY preset_id, kind, clef, low, high, interval, half, eighth,
                             CASE kind WHEN 0 THEN duration_ms END, CASE kind WHEN 0 THEN max_speed END
                         ORDER BY score DESC, elapsed_ms ASC, started_at ASC, id ASC) AS rn
                         FROM games WHERE finished = 1) WHERE rn = 1),
@@ -361,7 +392,7 @@ impl Db {
                     CAST(strftime('%d', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     strftime('%H:%M', g.started_at, 'unixepoch', 'localtime'),
                     g.kind, g.clef, g.low, g.high, g.interval, g.duration_ms, g.max_speed, g.score, g.finished,
-                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name
+                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name, g.half, g.eighth
                  FROM recent g LEFT JOIN presets p ON p.id = g.preset_id ORDER BY g.started_at DESC, g.id DESC";
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<Vec<HistoryRow>> {
@@ -372,7 +403,7 @@ impl Db {
                         month: narrow(int(0)?, 0, 255, 0),
                         day: narrow(int(1)?, 0, 255, 0),
                         time: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                        settings: settings_from([int(3)?, int(4)?, int(5)?, int(6)?, int(7)?, int(8)?, int(9)?]),
+                        settings: settings_from([int(3)?, int(4)?, int(5)?, int(6)?, int(7)?, int(8)?, int(9)?, int(15)?, int(16)?]),
                         score: narrow(int(10)?, i64::from(i32::MIN), i64::from(i32::MAX), 0),
                         finished: int(11)? == Some(1),
                         record: int(12)? == Some(1),
@@ -464,8 +495,8 @@ impl Db {
                 tx.execute("DELETE FROM answers WHERE game_id IN (SELECT id FROM games WHERE preset_id = ?1)", [id])?;
                 tx.execute("DELETE FROM games WHERE preset_id = ?1", [id])?;
                 tx.execute(
-                    "UPDATE presets SET kind = ?2, clef = ?3, low = ?4, high = ?5, interval = ?6, duration_ms = ?7, max_speed = ?8 WHERE id = ?1",
-                    params![id, s.kind as i64, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed],
+                    "UPDATE presets SET kind = ?2, clef = ?3, low = ?4, high = ?5, interval = ?6, duration_ms = ?7, max_speed = ?8, half = ?9, eighth = ?10 WHERE id = ?1",
+                    params![id, s.kind as i64, s.clef as i64, s.low, s.high, s.interval, s.duration_ms, s.max_speed, s.half, s.eighth],
                 )?;
                 tx.commit()
             })());
@@ -523,14 +554,17 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_is_version_3() {
+    fn fresh_db_is_version_4() {
         let db = memory();
-        assert_eq!(version(&db), 3);
+        assert_eq!(version(&db), 4);
         let presets = db.presets();
         assert_eq!(presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), DEFAULT_PRESETS.map(|p| p.0));
         assert_eq!(presets[0].settings, Settings::default());
         let s = presets[7].settings;
         assert_eq!((s.kind, s.clef, s.low, s.high, s.interval, s.duration_ms, s.max_speed), (0, 2, 4, 28, 2, 120_000, 240));
+        assert_eq!((s.half, s.eighth), (20, 0));
+        assert_eq!((presets[9].name.as_str(), presets[9].settings.half, presets[9].settings.eighth), ("expert G", 10, 30));
+        assert!(presets.iter().all(|p| p.settings == p.settings.clamped()));
     }
 
     /// A database file at an older schema, with one game and one answer.
@@ -548,10 +582,10 @@ mod tests {
     fn migration_from_v2_drops_games() {
         let p = old_db("v2", &[SCHEMA_V1, MIGRATE_V2]);
         let db = Db::open_at(&p);
-        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (3, 9, 0, 0));
+        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (4, 12, 0, 0));
         assert!(db.history(10).unwrap().is_empty());
         drop(db);
-        assert_eq!(Db::open_at(&p).presets().len(), 9); // a second open does not migrate again
+        assert_eq!(Db::open_at(&p).presets().len(), 12); // a second open does not migrate again
         cleanup(&p);
     }
 
@@ -559,7 +593,7 @@ mod tests {
     fn migration_from_v1_drops_games() {
         let p = old_db("v1", &[SCHEMA_V1]);
         let db = Db::open_at(&p);
-        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (3, 9, 0, 0));
+        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (4, 12, 0, 0));
         cleanup(&p);
     }
 
@@ -627,7 +661,7 @@ mod tests {
         let s = Settings::default();
         db.save_game(&played(1, s, 40, Some(1)));
         db.delete_preset(1);
-        assert_eq!(db.presets().len(), 8);
+        assert_eq!(db.presets().len(), 11);
         assert!(db.presets().iter().all(|p| p.id != 1));
         assert_eq!(db.best(&s, None), Some((40, None)));
         assert_eq!(db.history(10).unwrap()[0].preset, None);
@@ -648,7 +682,7 @@ mod tests {
         drop(db);
         let db = Db::open_at(&p);
         assert_eq!(db.presets().last().map(|p| (p.id, p.name.clone(), p.settings)), Some((id, "ours".into(), s)));
-        for i in 0..6 { assert!(db.add_preset(&format!("p{i}"), &s).is_some()); }
+        for i in 0..MAX_PRESETS - 13 { assert!(db.add_preset(&format!("p{i}"), &s).is_some()); }
         assert_eq!(db.presets().len(), MAX_PRESETS);
         assert_eq!(db.add_preset("one too many", &s), None);
         cleanup(&p);
@@ -696,7 +730,7 @@ mod tests {
         db.overwrite_preset(1, &s);
         db.delete_preset(2);
         let names: Vec<String> = db.presets().into_iter().map(|p| p.name).collect();
-        assert_eq!((names.len(), names[0].as_str(), names.last().unwrap().as_str()), (9, "easy G", "y"));
+        assert_eq!((names.len(), names[0].as_str(), names.last().unwrap().as_str()), (12, "easy G", "y"));
         assert_eq!(db.presets()[0].settings, s);
         assert_eq!(db.preset_games(1), Some(0));
     }
@@ -708,13 +742,13 @@ mod tests {
         drop(Db::open_at(&p));
         let c = rusqlite::Connection::open(&p).unwrap();
         // NOT NULL forbids a NULL name: a hand-edited file can still hold a blob or a number there.
-        c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES (x'00ff', 7, 9, 200, -4, 0, -1, 99999)", []).unwrap();
+        c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed, half, eighth) VALUES (x'00ff', 7, 9, 200, -4, 0, -1, 99999, 250, -5)", []).unwrap();
         c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES (42, 'a', 'b', 'c', 'd', 'e', 'f', 'g')", []).unwrap();
         drop(c);
         let db = Db::open_at(&p);
         let presets = db.presets();
-        assert_eq!(presets.len(), 11);
-        for g in &presets[9..] { assert_eq!(g.settings, g.settings.clamped()); }
+        assert_eq!(presets.len(), 14);
+        for g in &presets[12..] { assert_eq!(g.settings, g.settings.clamped()); }
         cleanup(&p);
     }
 
@@ -777,6 +811,15 @@ mod tests {
         assert_eq!(db.load_settings(), Settings::default());
         db.set_setting("interval", 99);
         assert_eq!(db.load_settings().interval, 7);
+        db.set_setting("half", 250);
+        db.set_setting("eighth", -5);
+        let s = db.load_settings();
+        assert_eq!((s.half, s.eighth, s.quarter()), (100, 0, 0));
+        // Shares that overflow 100 together are cut back, half notes first kept.
+        db.set_setting("half", 70);
+        db.set_setting("eighth", 60);
+        let s = db.load_settings();
+        assert_eq!((s.half, s.eighth), (70, 30));
     }
 
     #[test]
@@ -815,14 +858,14 @@ mod tests {
         assert_eq!(rows.len(), 500);
         assert!(t.elapsed().as_millis() < 1000, "history took {:?}", t.elapsed());
         assert_eq!(rows.iter().filter(|r| r.record).count(), 0); // the oldest best game (t = 96) is not among the 500 newest
-        assert_eq!(db.best(&Settings::default(), None), Some((96, None)));
+        assert_eq!(db.best(&Settings { half: 0, ..Settings::default() }, None), Some((96, None)));
     }
 
     #[test]
     fn extreme_setting_values_are_tamed() {
         let db = memory();
         for v in [i64::MIN, i64::MAX, -1, 256, 4_294_967_296] {
-            for k in ["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed"] { db.set_setting(k, v); }
+            for k in ["kind", "clef", "low", "high", "interval", "duration_ms", "max_speed", "half", "eighth"] { db.set_setting(k, v); }
             let s = db.load_settings();
             assert_eq!(s, s.clamped());
         }
@@ -852,6 +895,46 @@ mod tests {
         assert_eq!(db.best(&s, None), Some((30, None)));
         assert_eq!(db.best(&other, None), Some((40, None)));
         assert_eq!(db.best(&Settings { duration_ms: 60_000, ..s }, None), None);
+        // The note values are part of the game: other shares, other records.
+        assert_eq!(db.best(&Settings { eighth: 10, half: 30, ..s }, None), None);
+        db.save_game(&rec(4, Settings { eighth: 10, half: 30, ..s }, 20, true));
+        assert_eq!(db.best(&Settings { eighth: 10, half: 30, ..s }, None), Some((20, None)));
+        assert_eq!(db.best(&s, None), Some((30, None)));
+        let shares: Vec<(u8, u8, bool)> = db.history(10).unwrap().iter().map(|r| (r.settings.half, r.settings.eighth, r.record)).collect();
+        assert_eq!(shares[0], (30, 10, true));
+    }
+
+    #[test]
+    fn upgrade_from_v3_gives_the_shares() {
+        let p = temp("upgrade-v3");
+        cleanup(&p);
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(&[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3].concat()).unwrap();
+        for (i, (name, clef, low, high, _, _)) in DEFAULT_PRESETS[..OLD_PRESETS].iter().enumerate() {
+            // A preset the player renamed is not a built-in any more.
+            let name = if i == 3 { "my easy F" } else { name };
+            c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES (?1, 0, ?2, ?3, ?4, 2, 120000, 240)", params![name, *clef as i64, low, high]).unwrap();
+        }
+        c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES ('mine', 0, 0, 12, 20, 3, 60000, 192)", []).unwrap();
+        c.execute("INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished, preset_id) VALUES (5, 0, 16, 22, 2, 120000, 240, 37, 1, 1)", []).unwrap();
+        drop(c);
+        let db = Db::open_at(&p);
+        assert_eq!(version(&db), 4);
+        let shares: Vec<(String, u8, u8)> = db.presets().into_iter().map(|p| (p.name, p.settings.half, p.settings.eighth)).collect();
+        let want = |n: &str, h, e| (n.to_string(), h, e);
+        assert_eq!(shares[0], want("easy G", 40, 0));
+        assert_eq!(shares[2], want("hard G", 10, 10));
+        assert_eq!(shares[3], want("my easy F", 0, 0));
+        assert_eq!(shares[9], want("mine", 0, 0));
+        assert_eq!(shares[10..], [want("expert G", 10, 30), want("expert F", 10, 30), want("expert G+F", 10, 30)]);
+        // The old game stays, as quarter notes only: it no longer counts for the preset's new shares.
+        let rows = db.history(10).unwrap();
+        assert_eq!((rows.len(), rows[0].settings.half, rows[0].settings.eighth, rows[0].preset.as_deref()), (1, 0, 0, Some("easy G")));
+        assert_eq!(db.best(&db.presets()[0].settings, Some(1)), None);
+        assert_eq!(db.best(&Settings { half: 0, ..db.presets()[0].settings }, Some(1)), Some((37, None)));
+        drop(db);
+        assert_eq!(Db::open_at(&p).presets().len(), 13); // a second open does not migrate again
+        cleanup(&p);
     }
 
     #[test]
@@ -873,7 +956,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { kind: PAGE, clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300, half: 40, eighth: 0 };
+        let s = Settings { kind: PAGE, clef: 2, low: 3, high: 29, interval: 2, duration_ms: 90_000, max_speed: 300, half: 30, eighth: 20 };
         for db in [memory(), Db::disabled()] {
             assert_ne!(db.load_settings(), s);
             db.save_settings(&s);
@@ -896,7 +979,7 @@ mod tests {
     #[test]
     fn newer_schema_disables_saving() {
         let p = temp("newer");
-        rusqlite::Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 4").unwrap();
+        rusqlite::Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 5").unwrap();
         assert!(Db::open_at(&p).conn.is_none());
         cleanup(&p);
     }
