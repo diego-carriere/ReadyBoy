@@ -59,7 +59,7 @@ Things that span files:
 
 ## Game rules and origin
 
-- The rules are now those of the spec `docs/superpowers/specs/2026-11-30-modernisation-ui-ux-design.md`, no longer the original's, plus the note values of `docs/superpowers/plans/2026-12-15-note-values.md` (quarter, half and eighth notes in set shares; eighths come in beamed pairs; one answer per note whatever its value; the stream spaces notes by duration) and the page game of `docs/superpowers/specs/2026-12-03-page-mode-design.md` (fixed page of 120 notes, 80 in G+F, in 4/4 bars; a wrong answer turns the note red and moves on, no penalty; ends on the last answer; record = most right answers, then shortest time); ask the user before changing game rules (the user's standing instruction).
+- The rules are now those of the spec `docs/superpowers/specs/2026-11-30-modernisation-ui-ux-design.md`, no longer the original's, plus the note values of `docs/superpowers/plans/2026-12-15-note-values.md` (quarter, half and eighth notes in set shares; eighths come in beamed pairs; one answer per note whatever its value; the stream spaces notes by duration) and the page game of `docs/superpowers/specs/2026-12-03-page-mode-design.md` (fixed page of 120 notes, 80 in G+F, in 4/4 bars; a wrong answer turns the note red and moves on, no penalty; ends on the last answer; record = most right answers, then shortest time; a melody page, whose length varies, ranks by its share of right answers first); ask the user before changing game rules (the user's standing instruction).
 
 ## Working rules
 
