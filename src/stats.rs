@@ -142,6 +142,8 @@ pub struct Progress {
     /// The preset list is open.
     pub menu: bool,
     pub first_day: Option<i64>,
+    /// Drag-to-scroll on a touch screen, when the controls and charts do not fit the height.
+    pub scroll: crate::ui::Scroll,
 }
 
 impl Progress {
@@ -149,7 +151,7 @@ impl Progress {
     pub fn new(data: Option<StatsData>, presets: Vec<Preset>, selected: Option<i64>) -> Progress {
         let first_day = data.as_ref().and_then(|d| d.games.iter().map(|g| g.day).min());
         let selected = presets.iter().position(|p| Some(p.id) == selected).unwrap_or(0);
-        Progress { data, presets, selected, period: 1, back: 0, menu: false, first_day }
+        Progress { data, presets, selected, period: 1, back: 0, menu: false, first_day, scroll: Default::default() }
     }
 
     pub fn preset(&self) -> Option<&Preset> {

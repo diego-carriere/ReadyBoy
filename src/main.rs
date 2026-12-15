@@ -415,17 +415,42 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
     let (u, f) = (unit(w, h, STATS_MIN_W), &a.fonts);
     let (pad, head_h) = (24.0 * u, 64.0 * u);
-    let bar = Rect::new(pad, head_h + pad, w - 2.0 * pad, 40.0 * u);
-    let top = if STATS_TABS.len() > 1 { bar.bottom() + pad } else { head_h + pad };
+    // A short screen (a phone on its side: the desktop unit never gets here) puts the tab bar beside the title.
+    let compact = h < 560.0 * u;
+    let bar = if compact {
+        Rect::new(pad + 170.0 * u, pad / 2.0 + 4.0 * u, (w - 2.0 * pad - 170.0 * u - 156.0 * u).max(0.0), head_h - 8.0 * u)
+    } else {
+        Rect::new(pad, head_h + pad, w - 2.0 * pad, (40.0 * u).max(touch_min()))
+    };
+    let top = if STATS_TABS.len() > 1 && !compact { bar.bottom() + pad } else { head_h + pad };
     let area = Rect::new(pad, top, w - 2.0 * pad, (h - top - pad).max(0.0));
     let tab = STATS_TABS[st.tab.min(STATS_TABS.len() - 1)];
     // Decided once, at the start of the frame: the click or Escape that closes the list does nothing else.
     let menu_open = matches!(tab, StatsTab::Progress) && st.progress.menu;
-    let m = if menu_open { Mouse::NONE } else { Mouse::now() };
+    let mut offset = 0.0;
     match tab {
         StatsTab::History => history_tab(a, tr, &mut st.history, area),
-        StatsTab::Progress => progress_tab(a, tr, &mut st.progress, area, m),
+        StatsTab::Progress => {
+            // On a touch screen the controls and charts scroll when the charts would get squeezed.
+            let need = if platform::touch() { charts::content_h(area, progress_charts(&st.progress), u) } else { 0.0 };
+            let tall = Rect { h: area.h.max(need), ..area };
+            if need > area.h {
+                let raw = Mouse::raw();
+                let feed = if menu_open || raw.pressed && !area.contains(raw.pos) { Mouse::NONE } else { raw };
+                let owned = st.progress.scroll.update(feed, need - area.h, 8.0 * platform::density());
+                offset = st.progress.scroll.offset;
+                set_view(offset, owned || menu_open);
+                let mut cam = Camera2D::from_display_rect(Rect::new(0.0, offset, w, h));
+                cam.zoom.y = -cam.zoom.y; // made for y up; the screen is y down
+                set_camera(&cam);
+            }
+            let m = if menu_open { Mouse::NONE } else { Mouse::now() };
+            progress_tab(a, tr, &mut st.progress, tall, m);
+            set_default_camera();
+            set_view(0.0, false);
+        }
     }
+    let m = if menu_open { Mouse::NONE } else { Mouse::now() };
     // Tabs are not clipped: cover what spills over the header and the bottom margin.
     draw_rectangle(0.0, 0.0, w, area.y, BG);
     draw_rectangle(0.0, area.bottom(), w, h - area.bottom(), BG);
@@ -439,9 +464,18 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
         return Some(Screen::Start);
     }
     if menu_open {
-        progress_list(a, &mut st.progress, area);
+        progress_list(a, &mut st.progress, Rect { y: area.y - offset, ..area });
     }
     None
+}
+
+/// How many charts the Progress tab shows now.
+fn progress_charts(p: &Progress) -> usize {
+    match (&p.data, p.preset()) {
+        (None, _) => 0,
+        (_, Some(x)) if x.settings.kind == PAGE => 3,
+        _ => 2,
+    }
 }
 
 /// The Progress tab: controls, then the score chart(s) of the chosen preset and the time played by every game.

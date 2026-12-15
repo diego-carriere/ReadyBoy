@@ -42,7 +42,7 @@ pub struct ControlsLayout {
 /// The preset menu, the period selector and the arrows around the date range. In one row from 960 units of
 /// width; below, the period selector takes a row of its own; below 524 units the arrows do too.
 pub fn controls_layout(area: Rect, u: f32) -> ControlsLayout {
-    let (row, gap, arrow, range_w, menu_w) = (40.0 * u, 16.0 * u, 44.0 * u, 200.0 * u, 220.0 * u);
+    let (row, gap, arrow, range_w, menu_w) = ((40.0 * u).max(touch_min()), 16.0 * u, (44.0 * u).max(touch_min()), 200.0 * u, 220.0 * u);
     let (wide, narrow) = (area.w >= 960.0 * u, area.w < 524.0 * u);
     let nav = |x0: f32, x1: f32, y: f32| {
         let (prev, next) = (Rect::new(x0, y, arrow, row), Rect::new(x1 - arrow, y, arrow, row));
@@ -65,6 +65,15 @@ pub fn controls_layout(area: Rect, u: f32) -> ControlsLayout {
         (Rect::new(area.x, y, area.w, row), y + row)
     };
     ControlsLayout { menu, period, prev, range, next, bottom }
+}
+
+/// The least height of a chart; a touch screen scrolls rather than squeeze them below it.
+pub const CHART_MIN_H: f32 = 220.0;
+
+/// The height the controls and `n` charts of at least `CHART_MIN_H` need, from the top of `area`.
+pub fn content_h(area: Rect, n: usize, u: f32) -> f32 {
+    let gap = 16.0 * u;
+    controls_layout(area, u).bottom - area.y + gap + n as f32 * CHART_MIN_H * u + n.saturating_sub(1) as f32 * gap
 }
 
 /// `n` charts of the same height, stacked in `area`.
@@ -200,6 +209,15 @@ mod tests {
         assert_eq!(one.menu.y, one.next.y);
         let two = controls_layout(Rect::new(0.0, 0.0, 700.0, 600.0), 1.0);
         assert!(two.period.y > two.menu.y);
+    }
+
+    #[test]
+    fn content_height_grows_with_the_charts() {
+        let area = Rect::new(0.0, 100.0, 400.0, 300.0);
+        let (two, three) = (content_h(area, 2, 1.0), content_h(area, 3, 1.0));
+        assert!(three - two >= CHART_MIN_H && two > 2.0 * CHART_MIN_H);
+        let c = controls_layout(area, 1.0);
+        assert_eq!(content_h(area, 0, 1.0), c.bottom - area.y + 16.0);
     }
 
     #[test]

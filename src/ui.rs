@@ -441,8 +441,10 @@ pub fn dropdown_rects(button: Rect, n: usize, row_h: f32, bounds: Rect) -> Vec<R
     let room = ((bounds.bottom() - button.bottom()) / row_h).floor().max(1.0) as usize;
     let rows = room.min(n).max(1);
     let cols = n.div_ceil(rows).max(1);
-    let x0 = button.x.min(bounds.right() - cols as f32 * button.w).max(bounds.x);
-    (0..n).map(|i| Rect::new(x0 + (i / rows) as f32 * button.w, button.bottom() + (i % rows) as f32 * row_h, button.w, row_h)).collect()
+    // Columns as wide as the button, or narrower when that many would not fit the bounds.
+    let w = button.w.min(bounds.w / cols as f32);
+    let x0 = button.x.min(bounds.right() - cols as f32 * w).max(bounds.x);
+    (0..n).map(|i| Rect::new(x0 + (i / rows) as f32 * w, button.bottom() + (i % rows) as f32 * row_h, w, row_h)).collect()
 }
 
 /// A button showing the chosen item and a small down arrow; true when clicked.
@@ -463,7 +465,7 @@ pub enum Choice {
 /// it does not close it.
 #[allow(clippy::too_many_arguments)]
 pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected: usize, bounds: Rect, escape: bool, u: f32) -> Option<Choice> {
-    let rects = dropdown_rects(button, items.len(), 36.0 * u, bounds);
+    let rects = dropdown_rects(button, items.len(), (36.0 * u).max(touch_min()), bounds);
     let mut result = None;
     for (i, (r, label)) in rects.iter().zip(items).enumerate() {
         let on = i == selected;
@@ -591,6 +593,10 @@ mod tests {
             assert!(a.x >= tall.x && a.right() <= tall.right() && a.bottom() <= tall.bottom());
             assert!(many[i + 1..].iter().all(|b| a.intersect(*b).is_none_or(|o| o.w * o.h < 0.01)));
         }
+        // A full-width button on a narrow screen: the columns shrink to fit instead of running off the side.
+        let narrow = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let cols = dropdown_rects(Rect::new(0.0, 0.0, 300.0, 40.0), 16, 48.0, narrow);
+        assert!(cols.iter().all(|r| r.x >= 0.0 && r.right() <= 300.0 + 0.01 && r.bottom() <= 400.0 + 0.01) && cols.iter().any(|r| r.x > 0.0));
         let edge = dropdown_rects(Rect::new(700.0, 0.0, 200.0, 40.0), 20, 36.0, Rect::new(0.0, 0.0, 800.0, 300.0));
         assert!(edge.iter().all(|r| r.right() <= 800.0 + 0.01));
     }
