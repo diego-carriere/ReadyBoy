@@ -239,8 +239,43 @@ mod tests {
     }
 
     #[test]
-    fn collection_parses() {
-        parse(crate::MELODIES).unwrap();
-        assert!(!collection().is_empty());
+    fn collection_is_well_formed() {
+        let all = parse(crate::MELODIES).unwrap();
+        assert!(!all.is_empty() && all.len() == collection().len());
+        for v in &all {
+            assert!(!v.title.trim().is_empty());
+            assert!(v.notes.len() <= 80, "{}: {} notes", v.title, v.notes.len());
+            assert!(v.notes.iter().all(|n| n.0 <= 32), "{}", v.title);
+            // Whole bars of at least two.
+            let ticks: u32 = v.notes.iter().map(|n| n.1.ticks()).sum();
+            assert!(ticks.is_multiple_of(TICKS_PER_BAR) && ticks >= 2 * TICKS_PER_BAR, "{}: {ticks} ticks", v.title);
+        }
+        let mut keys: Vec<_> = all.iter().map(|v| (&v.title, &v.notes)).collect();
+        keys.sort_by(|a, b| a.0.cmp(b.0).then_with(|| format!("{:?}", a.1).cmp(&format!("{:?}", b.1))));
+        let before = keys.len();
+        keys.dedup();
+        assert_eq!(before, keys.len(), "the same version twice");
+    }
+
+    /// Distinct titles that can be played with each built-in preset's settings.
+    fn titles_per_preset() -> Vec<(&'static str, usize)> {
+        crate::db::DEFAULT_PRESETS
+            .iter()
+            .map(|&(name, clef, low, high, half, eighth)| {
+                let s = Settings { clef, low, high, half, eighth, melody: true, ..Settings::default() };
+                let mut titles: Vec<&str> = collection().iter().filter(|v| !shifts(v, &s).is_empty()).map(|v| v.title.as_str()).collect();
+                titles.sort_unstable();
+                titles.dedup();
+                (name, titles.len())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_collection_serves_every_built_in_preset() {
+        assert!(collection().len() >= 150, "{} versions", collection().len());
+        for (name, titles) in titles_per_preset() {
+            assert!(titles >= 8, "{name}: {titles} titles");
+        }
     }
 }
