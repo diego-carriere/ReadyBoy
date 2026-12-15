@@ -217,13 +217,10 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
         2 => tx.execute_batch(&[MIGRATE_V3, MIGRATE_V4].concat())?,
         3 => {
             tx.execute_batch(MIGRATE_V4)?;
-            // The nine presets of schema 3 get their shares (when still as made: same name and notes); the experts are new.
+            // The nine presets of schema 3 get their shares, found by name (the player may have changed their notes);
+            // the experts are new.
             for p in &DEFAULT_PRESETS[..OLD_PRESETS] {
-                let s = default_settings(p);
-                tx.execute(
-                    "UPDATE presets SET half = ?1, eighth = ?2 WHERE name = ?3 AND clef = ?4 AND low = ?5 AND high = ?6",
-                    params![s.half, s.eighth, p.0, s.clef as i64, s.low, s.high],
-                )?;
+                tx.execute("UPDATE presets SET half = ?1, eighth = ?2 WHERE name = ?3", params![p.4, p.5, p.0])?;
             }
             for p in &DEFAULT_PRESETS[OLD_PRESETS..] {
                 insert_preset(&tx, None, p.0, &default_settings(p))?;
@@ -913,6 +910,8 @@ mod tests {
         for (i, (name, clef, low, high, _, _)) in DEFAULT_PRESETS[..OLD_PRESETS].iter().enumerate() {
             // A preset the player renamed is not a built-in any more.
             let name = if i == 3 { "my easy F" } else { name };
+            // The player narrowed "medium F" by one note: it is still a built-in by name.
+            let high = if i == 4 { high - 1 } else { *high };
             c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES (?1, 0, ?2, ?3, ?4, 2, 120000, 240)", params![name, *clef as i64, low, high]).unwrap();
         }
         c.execute("INSERT INTO presets (name, kind, clef, low, high, interval, duration_ms, max_speed) VALUES ('mine', 0, 0, 12, 20, 3, 60000, 192)", []).unwrap();
@@ -925,6 +924,7 @@ mod tests {
         assert_eq!(shares[0], want("easy G", 40, 0));
         assert_eq!(shares[2], want("hard G", 10, 10));
         assert_eq!(shares[3], want("my easy F", 0, 0));
+        assert_eq!(shares[4], want("medium F", 20, 0));
         assert_eq!(shares[9], want("mine", 0, 0));
         assert_eq!(shares[10..], [want("expert G", 10, 30), want("expert F", 10, 30), want("expert G+F", 10, 30)]);
         // The old game stays, as quarter notes only: it no longer counts for the preset's new shares.
