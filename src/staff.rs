@@ -2,7 +2,7 @@
 
 use macroquad::prelude::*;
 
-use crate::game::{CLEF_SPAN, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
+use crate::game::{CLEF_SPAN, Dur, Game, SOLFEGE, Settings, START_X, VisNote, note_name, placement};
 use crate::page::{LINE_X0, MEASURE_W, NOTES_PER_MEASURE, PAD, PageGame, line_h, lines, note_pos, page_w};
 use crate::ui::*;
 
@@ -153,7 +153,7 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
             draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
         }
         let color = if i >= g.cursor { INK } else if bad { WRONG } else { RIGHT };
-        draw_note(&s, f, &VisNote { x, n, bad, current, flash: 0.0 }, k, base + 100.0 * staff as f32, color);
+        draw_note(&s, f, &VisNote { x, n, dur: g.notes.dur(i as i32).unwrap_or(Dur::Quarter), bad, current, flash: 0.0 }, k, base + 100.0 * staff as f32, color);
     }
 }
 

@@ -107,19 +107,82 @@ pub fn placement(clef: usize, n: u8) -> (f32, usize) {
     }
 }
 
-/// Queue of random notes (note, answered wrong) still on screen; `next()` walks it from `seek`.
+/// Value of a note. Eighth notes come in beamed pairs: `first` tells the two apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dur {
+    Quarter,
+    Half,
+    Eighth { first: bool },
+}
+
+impl Dur {
+    /// Length in beats (a quarter note is one).
+    pub fn beats(self) -> f32 {
+        match self {
+            Dur::Quarter => 1.0,
+            Dur::Half => 2.0,
+            Dur::Eighth { .. } => 0.5,
+        }
+    }
+
+    /// Length in eighth-note ticks: 8 to a 4/4 bar.
+    pub fn ticks(self) -> u32 {
+        match self {
+            Dur::Quarter => 2,
+            Dur::Half => 4,
+            Dur::Eighth { .. } => 1,
+        }
+    }
+}
+
+/// Durations are drawn two beats at a time: a half note, or two one-beat events, each a quarter or a pair of eighths.
+/// Returns (chance that a two-beat slot is a half note, chance that a one-beat event is a pair), which make the
+/// shares of notes come out as the settings say.
+fn slot_odds(s: &Settings) -> (f32, f32) {
+    let (q, h, e) = (f32::from(s.quarter()) / 100.0, f32::from(s.half) / 100.0, f32::from(s.eighth) / 100.0);
+    let x = if q + e > 0.0 { e / (2.0 * q + e) } else { 0.0 };
+    let k = 2.0 * (1.0 + x); // notes in a slot that is not a half note
+    let a = if h > 0.0 { h * k / (1.0 - h + h * k) } else { 0.0 };
+    (a, x)
+}
+
+/// Queue of random notes (note, answered wrong, value) still on screen; `next()` walks it from `seek`.
 pub struct Notes {
     low: i32,
     high: i32,
     interval: i32,
     last: Option<i32>,
-    queue: VecDeque<(u8, bool)>,
+    queue: VecDeque<(u8, bool, Dur)>,
     seek: usize,
+    /// Values drawn but not given to a note yet.
+    pending: VecDeque<Dur>,
+    half_odds: f32,
+    pair_odds: f32,
 }
 
 impl Notes {
     pub fn new(s: &Settings) -> Notes {
-        Notes { low: s.low as i32, high: s.high as i32, interval: s.interval as i32, last: None, queue: VecDeque::new(), seek: 0 }
+        let (half_odds, pair_odds) = slot_odds(s);
+        Notes {
+            low: s.low as i32, high: s.high as i32, interval: s.interval as i32, last: None,
+            queue: VecDeque::new(), seek: 0, pending: VecDeque::new(), half_odds, pair_odds,
+        }
+    }
+
+    fn next_dur(&mut self) -> Dur {
+        if self.pending.is_empty() {
+            if gen_range(0.0f32, 1.0) < self.half_odds {
+                self.pending.push_back(Dur::Half);
+            }
+            for _ in 0..if self.pending.is_empty() { 2 } else { 0 } {
+                if gen_range(0.0f32, 1.0) < self.pair_odds {
+                    self.pending.extend([Dur::Eighth { first: true }, Dur::Eighth { first: false }]);
+                } else {
+                    self.pending.push_back(Dur::Quarter);
+                }
+            }
+        }
+        self.pending.pop_front().unwrap_or(Dur::Quarter)
     }
 
     /// The first note is uniform; the next ones move by 0..=2*interval steps (mean: interval), up or down.
@@ -149,7 +212,8 @@ impl Notes {
     pub fn next(&mut self) -> u8 {
         if self.seek == self.queue.len() {
             let n = self.generate();
-            self.queue.push_back((n, false));
+            let d = self.next_dur();
+            self.queue.push_back((n, false, d));
         }
         self.seek += 1;
         self.queue[self.seek - 1].0
@@ -169,7 +233,17 @@ impl Notes {
     }
 
     pub fn get(&self, idx: i32) -> Option<(u8, bool)> {
-        self.queue.get(usize::try_from(idx).ok()?).copied()
+        self.queue.get(usize::try_from(idx).ok()?).map(|&(n, bad, _)| (n, bad))
+    }
+
+    pub fn dur(&self, idx: i32) -> Option<Dur> {
+        self.queue.get(usize::try_from(idx).ok()?).map(|n| n.2)
+    }
+
+    pub fn set_dur(&mut self, idx: i32, d: Dur) {
+        if let Some(note) = usize::try_from(idx).ok().and_then(|i| self.queue.get_mut(i)) {
+            note.2 = d;
+        }
     }
 
     pub fn set_bad(&mut self, idx: i32) {
@@ -217,8 +291,9 @@ impl Metronom {
         self.len = end - self.start;
     }
 
-    /// Scrolls for the time elapsed since the last call; true when the first note left the screen.
-    pub fn update(&mut self, pos: f32, now_ms: f64) -> bool {
+    /// Scrolls for the time elapsed since the last call; true when the first note left the screen, whose width
+    /// is `first_w`.
+    pub fn update(&mut self, pos: f32, now_ms: f64, first_w: f32) -> bool {
         let pos = pos.max(self.start);
         let speed = self.max_speed / self.len * ((pos - self.start) + self.spacing / 4.0);
         let mut dt = (now_ms - self.time) as f32 * self.spacing / 1000.0 * speed / 60.0;
@@ -228,7 +303,7 @@ impl Metronom {
         self.offset -= dt;
         let wrapped = self.offset < 0.0;
         if wrapped {
-            self.offset += self.spacing;
+            self.offset += first_w;
         }
         self.time = now_ms;
         wrapped
@@ -239,6 +314,7 @@ impl Metronom {
 pub struct VisNote {
     pub x: f32,
     pub n: u8,
+    pub dur: Dur,
     pub bad: bool,
     pub current: bool,
     /// 1.0 just after a right answer on this note, fading to 0.0 over `FLASH_MS`.
@@ -337,9 +413,13 @@ impl Game {
         let mut pos = view_w;
         let mut x = self.metronom.offset;
         self.notes.rewind();
-        while x < view_w {
+        let mut open_pair = false;
+        // A pair of eighths is drawn whole, even when its second note is past the right edge.
+        while x < view_w || open_pair {
             let idx = self.notes.index() as i32;
             let n = self.notes.next();
+            let dur = self.notes.dur(idx).unwrap_or(Dur::Quarter);
+            open_pair = dur == (Dur::Eighth { first: true });
             if self.current == -1 {
                 self.current = idx;
                 self.current_since = self.metronom.time;
@@ -360,8 +440,8 @@ impl Game {
                 Some((i, t)) if i == idx => (1.0 - (self.metronom.time - t) / FLASH_MS).clamp(0.0, 1.0) as f32,
                 _ => 0.0,
             };
-            out.push(VisNote { x, n, bad, current, flash });
-            x += SPACING;
+            out.push(VisNote { x, n, dur, bad, current, flash });
+            x += SPACING * dur.beats();
         }
         (out, pos)
     }
@@ -375,7 +455,8 @@ impl Game {
             self.stopped = true;
             return true;
         }
-        if self.metronom.update(pos, now_ms) {
+        let first_w = SPACING * self.notes.dur(0).map_or(1.0, Dur::beats);
+        if self.metronom.update(pos, now_ms, first_w) {
             self.notes.remove_first();
             self.current = (self.current - 1).max(-1);
             self.flash = self.flash.and_then(|(i, t)| (i > 0).then_some((i - 1, t)));
@@ -525,8 +606,8 @@ mod tests {
     fn speed_scales_scroll() {
         let mut a = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
         let mut b = Metronom::new(1000.0, 85.0, 45.0, 480.0, 0.0);
-        a.update(1000.0, 10.0);
-        b.update(1000.0, 10.0);
+        a.update(1000.0, 10.0, SPACING);
+        b.update(1000.0, 10.0, SPACING);
         assert!(((1000.0 - b.offset) - 2.0 * (1000.0 - a.offset)).abs() < 1e-3);
     }
 
@@ -578,9 +659,9 @@ mod tests {
     #[test]
     fn stops_at_bar() {
         let mut m = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
-        assert!(!m.update(100.0, 60_000.0));
+        assert!(!m.update(100.0, 60_000.0, SPACING));
         assert_eq!(m.offset, 985.0);
-        assert!(!m.update(85.0, 120_000.0));
+        assert!(!m.update(85.0, 120_000.0, SPACING));
         assert_eq!(m.offset, 985.0);
     }
 
@@ -588,8 +669,66 @@ mod tests {
     fn wraps() {
         let mut m = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
         m.offset = 1.0;
-        assert!(m.update(1000.0, 10.0));
+        assert!(m.update(1000.0, 10.0, SPACING));
         assert!(m.offset > 44.0 && m.offset < 45.0);
+    }
+
+    #[test]
+    fn wrap_adds_the_width_of_the_note_that_left() {
+        let mut m = Metronom::new(1000.0, 85.0, 45.0, 240.0, 0.0);
+        m.offset = 1.0;
+        assert!(m.update(1000.0, 10.0, SPACING / 2.0));
+        assert!(m.offset > 21.5 && m.offset < 22.5, "{}", m.offset);
+    }
+
+    #[test]
+    fn durations_follow_the_shares() {
+        for (h, e) in [(40, 0), (20, 0), (10, 10), (10, 30), (100, 0), (0, 100), (50, 50), (0, 0)] {
+            let s = Settings { half: h, eighth: e, ..Settings::default() };
+            let mut q = Notes::new(&s);
+            let n = 20_000;
+            let durs: Vec<Dur> = (0..n).map(|i| { q.next(); q.dur(i).unwrap() }).collect();
+            let share = |f: fn(&Dur) -> bool| durs.iter().filter(|d| f(d)).count() as f32 * 100.0 / n as f32;
+            assert!((share(|d| *d == Dur::Half) - h as f32).abs() < 2.0, "{h}/{e}");
+            assert!((share(|d| matches!(d, Dur::Eighth { .. })) - e as f32).abs() < 2.0, "{h}/{e}");
+            // Pairs: every first eighth is followed by a second one; halves start on beat 1 or 3 of a bar.
+            let mut t = 0;
+            for w in durs.windows(2) {
+                if w[0] == (Dur::Eighth { first: true }) {
+                    assert_eq!(w[1], Dur::Eighth { first: false });
+                }
+                if w[1] == Dur::Half {
+                    assert_eq!((t + w[0].ticks()) % 4, 0);
+                }
+                t += w[0].ticks();
+            }
+        }
+    }
+
+    #[test]
+    fn stream_spacing_follows_durations() {
+        let mut g = Game::new(Settings { half: 30, eighth: 30, ..Settings::default() }, None, 1000.0, 0.0, 0);
+        g.metronom.offset = 100.0;
+        let (v, _) = g.visible(1000.0);
+        assert!(v.len() > 5);
+        for w in v.windows(2) {
+            assert!((w[1].x - w[0].x - SPACING * w[0].dur.beats()).abs() < 1e-3);
+        }
+        assert_ne!(v.last().map(|n| n.dur), Some(Dur::Eighth { first: true }));
+    }
+
+    #[test]
+    fn a_frame_hitch_does_not_panic() {
+        let mut g = Game::new(Settings { half: 0, eighth: 100, ..Settings::default() }, None, 1000.0, 0.0, 0);
+        let (_, pos) = g.visible(1000.0);
+        g.tick(pos, 16.0);
+        let (_, pos) = g.visible(1000.0);
+        g.tick(pos, 10_016.0);
+        for i in 0..100 {
+            let (_, pos) = g.visible(1000.0);
+            g.tick(pos, 10_032.0 + 16.0 * i as f64);
+            assert!(g.current >= -1);
+        }
     }
 
     fn ready() -> (Game, u8) {
