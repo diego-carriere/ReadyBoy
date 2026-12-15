@@ -1,9 +1,14 @@
     // Called from Rust (platform::set_game_screen). While a game runs the screen stays on and the system bars hide
-    // (a swipe from the edge shows them for a moment); outside a game both are as the system has them.
+    // (a swipe from the edge shows them for a moment) and the view is no longer padded by the display cutout; outside a game
+    // all of that is as the system has it.
+    static volatile boolean readyboyGameOn;
+
     public void readyboyGame(final boolean on) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                readyboyGameOn = on;
+                getWindow().getDecorView().requestApplyInsets(); // the padding follows the flag
                 if (on) {
                     getWindow().addFlags(LayoutParams.FLAG_KEEP_SCREEN_ON);
                 } else {

@@ -79,6 +79,11 @@ struct GameLayout {
     ratio: f32,
 }
 
+/// Margin around a game screen: none on a touch screen, where every pixel counts.
+fn play_margin(u: f32) -> f32 {
+    if platform::touch() { 0.0 } else { 18.0 * u }
+}
+
 /// Height of the score and time line on the paper, in units.
 const HEADER_H: f32 = 32.0;
 
@@ -94,15 +99,18 @@ fn key_row_h(w: f32, h: f32, row_w: f32, touch: bool) -> f32 {
 
 fn game_layout(w: f32, h: f32, both: bool, buttons: bool) -> GameLayout {
     let u = unit(w, h, PLAY_MIN_W);
-    let (m, gap) = (18.0 * u, 9.0 * u);
+    let touch = platform::touch();
+    let (m, gap) = (play_margin(u), 9.0 * u);
     let kw = (w - 2.0 * m).max(0.0);
-    let kh = if buttons { key_row_h(w, h, kw, platform::touch()) } else { 0.0 };
+    let kh = if buttons { key_row_h(w, h, kw, touch) } else { 0.0 };
     let below = if buttons { gap + kh } else { 0.0 };
     let (units, head) = (if both { 200.0 } else { 100.0 }, HEADER_H * u);
     // The staff takes the height or the width, whichever runs out first; the rest is dark space above and below.
     let ratio = ((h - 2.0 * m - head - below).max(1.0) / units).min(kw / LOOKAHEAD);
-    let top = Rect::new(m, ((h - head - units * ratio - below) / 2.0).max(0.0), kw, head);
-    let band = Rect::new(m, top.bottom(), kw, units * ratio);
+    // On a touch screen the paper takes all the height left (the staff stays centred on it): no dark gap.
+    let (band_h, y) = if touch { (h - head - below, 0.0) } else { (units * ratio, ((h - head - units * ratio - below) / 2.0).max(0.0)) };
+    let top = Rect::new(m, y, kw, head);
+    let band = Rect::new(m, top.bottom(), kw, band_h.max(units * ratio));
     let keys = Rect::new(m, band.bottom() + if buttons { gap } else { 0.0 }, kw, kh);
     GameLayout { top, band, keys, ratio }
 }
@@ -143,7 +151,7 @@ fn page_layout(w: f32, h: f32, clef: usize, buttons: bool, touch: Option<f32>) -
 
 fn page_fit(w: f32, h: f32, clef: usize, buttons: bool, row: bool, touch: Option<f32>) -> PageLayout {
     let u = unit(w, h, PLAY_MIN_W);
-    let (m, gap) = (18.0 * u, 9.0 * u);
+    let (m, gap) = (play_margin(u), 9.0 * u);
     let (iw, ih) = ((w - 2.0 * m).max(0.0), (h - 2.0 * m).max(0.0));
     let (hdr, pad) = (HEADER_H * u, 2.0 * page::PAD);
     // `below` is the height the row of buttons takes under the sheet.
