@@ -25,11 +25,15 @@ pub struct Settings {
     pub interval: u8,
     pub duration_ms: i32,
     pub max_speed: i32,
+    /// Share of half notes among the notes drawn, in percent (steps of 10).
+    pub half: u8,
+    /// Share of eighth notes (they come in pairs), in percent (steps of 10); quarter notes are the rest.
+    pub eighth: u8,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240 }
+        Settings { kind: 0, clef: 0, low: 16, high: 22, interval: 2, duration_ms: 120_000, max_speed: 240, half: 40, eighth: 0 }
     }
 }
 
@@ -40,10 +44,30 @@ impl Settings {
         Settings { clef, low, high, ..self }
     }
 
+    /// Share of quarter notes: what half and eighth notes leave of 100.
+    pub fn quarter(&self) -> u8 {
+        100u8.saturating_sub(self.half).saturating_sub(self.eighth)
+    }
+
+    /// Sets share `i` (0 quarter, 1 half, 2 eighth) to `v` percent; the others give the difference or take it back
+    /// (quarter first, then half, then eighth) so the three always make 100.
+    pub fn with_share(self, i: usize, v: u8) -> Settings {
+        let mut sh = [self.quarter(), self.half, self.eighth].map(i32::from);
+        let v = (i32::from(v.min(100)) + 5) / 10 * 10;
+        let mut diff = v - sh[i];
+        sh[i] = v;
+        for j in (0..3).filter(|&j| j != i) {
+            let nv = (sh[j] - diff).clamp(0, 100);
+            diff -= sh[j] - nv;
+            sh[j] = nv;
+        }
+        Settings { half: sh[1] as u8, eighth: sh[2] as u8, ..self }.clamped()
+    }
+
     /// The same game: equal settings, except duration and speed, which a page game hides and ignores.
     pub fn same_game(&self, other: &Settings) -> bool {
         let (a, b) = (self, other);
-        (a.kind, a.clef, a.low, a.high, a.interval) == (b.kind, b.clef, b.low, b.high, b.interval)
+        (a.kind, a.clef, a.low, a.high, a.interval, a.half, a.eighth) == (b.kind, b.clef, b.low, b.high, b.interval, b.half, b.eighth)
             && (a.kind == PAGE || (a.duration_ms, a.max_speed) == (b.duration_ms, b.max_speed))
     }
 
@@ -51,6 +75,7 @@ impl Settings {
         let clef = if self.clef > 2 { 0 } else { self.clef };
         let (a, b) = CLEF_SPAN[clef];
         let low = self.low.clamp(a, b - 1);
+        let half = ((self.half.min(100) + 5) / 10 * 10).min(100);
         Settings {
             kind: if self.kind == PAGE { PAGE } else { 0 },
             clef,
@@ -59,6 +84,8 @@ impl Settings {
             interval: self.interval.clamp(1, 7),
             duration_ms: (self.duration_ms.clamp(30_000, 300_000) + 15_000) / 30_000 * 30_000,
             max_speed: SPEEDS.iter().copied().min_by_key(|s| s.abs_diff(self.max_speed)).unwrap_or(SPEEDS[2]),
+            half,
+            eighth: ((self.eighth.min(100) + 5) / 10 * 10).min(100 - half),
         }
     }
 }
@@ -392,9 +419,34 @@ mod tests {
         assert!(s.same_game(&s));
         assert!(!s.same_game(&Settings { duration_ms: 60_000, ..s }));
         assert!(!s.same_game(&Settings { interval: 3, ..s }));
+        assert!(!s.same_game(&Settings { half: s.half + 10, ..s }));
         let p = Settings { kind: PAGE, ..s };
         assert!(p.same_game(&Settings { duration_ms: 60_000, max_speed: 144, ..p }));
+        assert!(!p.same_game(&Settings { eighth: 10, half: 30, ..p }));
         assert!(!s.same_game(&p));
+    }
+
+    #[test]
+    fn shares_always_sum_to_100() {
+        let s = Settings { half: 250, eighth: 255, ..Settings::default() }.clamped();
+        assert_eq!((s.half, s.eighth, s.quarter()), (100, 0, 0));
+        let s = Settings { half: 34, eighth: 77, ..Settings::default() }.clamped();
+        assert_eq!((s.half, s.eighth, s.quarter()), (30, 70, 0));
+    }
+
+    #[test]
+    fn a_share_takes_from_the_others_quarter_first() {
+        let s = Settings { half: 20, eighth: 10, ..Settings::default() }; // 70/20/10
+        let t = s.with_share(1, 50);
+        assert_eq!((t.quarter(), t.half, t.eighth), (40, 50, 10));
+        let t = s.with_share(2, 90);
+        assert_eq!((t.quarter(), t.half, t.eighth), (0, 10, 90));
+        let t = s.with_share(0, 100);
+        assert_eq!((t.quarter(), t.half, t.eighth), (100, 0, 0));
+        let t = s.with_share(0, 50); // quarters give to halves first
+        assert_eq!((t.quarter(), t.half, t.eighth), (50, 40, 10));
+        let t = s.with_share(1, 0); // halves give to quarters
+        assert_eq!((t.quarter(), t.half, t.eighth), (90, 0, 10));
     }
 
     #[test]
@@ -410,8 +462,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped() {
-        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5 };
-        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144 });
+        let s = Settings { kind: 9, clef: 9, low: 40, high: 2, interval: 0, duration_ms: 1, max_speed: -5, half: 200, eighth: 9 };
+        assert_eq!(s.clamped(), Settings { kind: 0, clef: 0, low: 31, high: 32, interval: 1, duration_ms: 30_000, max_speed: 144, half: 100, eighth: 0 });
         assert_eq!(Settings { duration_ms: 104_000, max_speed: 250, ..Settings::default() }.clamped().duration_ms, 90_000);
     }
 
