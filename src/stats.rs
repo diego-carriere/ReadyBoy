@@ -132,6 +132,21 @@ pub struct StatsGame {
     pub finished: bool,
     pub elapsed_ms: Option<i64>,
     pub duration_ms: i64,
+    /// The game's answers per note name (`game::note_name`, 0 = Do).
+    pub notes: [Tally; 7],
+}
+
+/// What one game's answers say about one note name.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Tally {
+    /// Notes shown: every answer, and every note that passed the bar unanswered.
+    pub seen: u32,
+    /// Wrong answers and unanswered notes.
+    pub wrong: u32,
+    /// Sum of the response times of the answers given, ms.
+    pub ms_sum: i64,
+    /// How many answers have a response time.
+    pub ms_n: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +240,20 @@ pub fn series(games: &[StatsGame], preset: i64, w: &Window, metric: Metric) -> V
         sums[i] = Some((best, sum + v, n + 1));
     }
     sums.into_iter().map(|s| s.map(|(best, sum, n)| (best, sum / n as f64))).collect()
+}
+
+/// Per note name (Do..Si, octaves merged), over the games of `preset` in the whole window: (mean response time in
+/// ms, share of errors in 0..=1), `None` for a note never shown. A wrong answer or a note that passed the bar
+/// unanswered is an error; only the answers given have a time. Abandoned games count.
+pub fn note_stats(games: &[StatsGame], preset: i64, w: &Window) -> [(Option<f64>, Option<f64>); 7] {
+    let (first, last) = (w.buckets[0].first, w.buckets[w.buckets.len() - 1].last);
+    let mut total = [Tally::default(); 7];
+    for g in games.iter().filter(|g| g.preset == Some(preset) && (first..=last).contains(&g.day)) {
+        for (t, n) in total.iter_mut().zip(&g.notes) {
+            (t.seen, t.wrong, t.ms_sum, t.ms_n) = (t.seen + n.seen, t.wrong + n.wrong, t.ms_sum + n.ms_sum, t.ms_n + n.ms_n);
+        }
+    }
+    total.map(|t| ((t.ms_n > 0).then(|| t.ms_sum as f64 / f64::from(t.ms_n)), (t.seen > 0).then(|| f64::from(t.wrong) / f64::from(t.seen))))
 }
 
 /// Time played in a game: its own clock, else the full duration when it finished, else nothing.
@@ -387,7 +416,7 @@ mod tests {
     }
 
     fn data(days: &[i64]) -> Option<StatsData> {
-        let g = |day| StatsGame { day, preset: None, kind: 0, score: 1, finished: true, elapsed_ms: None, duration_ms: 1000 };
+        let g = |day| StatsGame { day, preset: None, kind: 0, score: 1, finished: true, elapsed_ms: None, duration_ms: 1000, notes: Default::default() };
         Some(StatsData { today: today(), games: days.iter().map(|&d| g(d)).collect() })
     }
 
@@ -436,7 +465,7 @@ mod tests {
     }
 
     fn game(day: i64, preset: Option<i64>, score: i32, finished: bool) -> StatsGame {
-        StatsGame { day, preset, kind: 0, score, finished, elapsed_ms: None, duration_ms: 120_000 }
+        StatsGame { day, preset, kind: 0, score, finished, elapsed_ms: None, duration_ms: 120_000, notes: Default::default() }
     }
 
     #[test]
@@ -480,5 +509,23 @@ mod tests {
         let total = super::time_played(&games, &w);
         assert_eq!((total[6], total[5]), (270_000, 120_000));
         assert_eq!(total[..5].iter().sum::<i64>(), 0);
+    }
+
+    #[test]
+    fn note_stats_follow_preset_and_window() {
+        let t = today();
+        let w = window(Period::D7, 0, t, None);
+        let mut notes = [Tally::default(); 7];
+        notes[0] = Tally { seen: 4, wrong: 1, ms_sum: 3000, ms_n: 3 }; // one note passed unanswered: an error, no time
+        notes[2] = Tally { seen: 1, wrong: 1, ms_sum: 900, ms_n: 1 };
+        let g = |day, preset| StatsGame { notes, ..game(day, preset, 0, false) };
+        let games = [g(t, Some(1)), g(t - 6, Some(1)), g(t, Some(2)), g(t - 7, Some(1)), g(t + 1, Some(1))];
+        let s = note_stats(&games, 1, &w);
+        assert_eq!(s[0], (Some(1000.0), Some(0.25)));
+        assert_eq!(s[2], (Some(900.0), Some(1.0)));
+        assert!(s.iter().enumerate().all(|(i, x)| [0, 2].contains(&i) || *x == (None, None)));
+        assert_eq!(note_stats(&games, 9, &w), [(None, None); 7]);
+        let seen_only = StatsGame { notes: [Tally { seen: 2, wrong: 2, ..Default::default() }; 7], ..game(t, Some(5), 0, true) };
+        assert_eq!(note_stats(&[seen_only], 5, &w)[3], (None, Some(1.0)));
     }
 }

@@ -26,9 +26,9 @@ use db::{Best, Db, GameRecord, HistoryRow};
 use game::{Answer, Game, PAGE, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
 use page::PageGame;
-use charts::{chart_rects, controls_layout, draw_bars, draw_lines, time_unit};
+use charts::{NoteTexts, controls_layout, draw_bars, draw_lines, draw_note_bars, progress_rects, side_by_side, time_unit};
 use staff::{draw_page, draw_zone};
-use stats::{Metric, Progress, bucket_label, bucket_title, range_label, series, time_played};
+use stats::{Metric, Progress, bucket_label, bucket_title, note_stats, range_label, series, time_played};
 use start::{Start, TEMPOS, start_screen, tempo_index};
 use ui::*;
 use midi::Midi;
@@ -462,7 +462,7 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
         StatsTab::History => history_tab(a, tr, &mut st.history, area),
         StatsTab::Progress => {
             // On a touch screen the controls and charts scroll when the charts would get squeezed.
-            let need = if platform::touch() { charts::content_h(area, progress_charts(&st.progress), u) } else { 0.0 };
+            let need = if platform::touch() { charts::content_h(area, progress_rows(&st.progress, area, u), u) } else { 0.0 };
             let tall = Rect { h: area.h.max(need), ..area };
             if need > area.h {
                 let raw = Mouse::raw();
@@ -503,9 +503,16 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
 fn progress_charts(p: &Progress) -> usize {
     match (&p.data, p.preset()) {
         (None, _) => 0,
-        (_, Some(x)) if x.settings.kind == PAGE => 3,
+        (_, Some(x)) if x.settings.kind == PAGE => 4,
+        (_, Some(_)) => 3,
         _ => 2,
     }
+}
+
+/// The rows the charts take: the Notes chart and the time played share one when the width allows.
+fn progress_rows(p: &Progress, area: Rect, u: f32) -> usize {
+    let n = progress_charts(p);
+    if side_by_side(area, u) && p.preset().is_some() { n.saturating_sub(1) } else { n }
 }
 
 /// The Progress tab: controls, then the score chart(s) of the chosen preset and the time played by every game.
@@ -538,7 +545,7 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
     let preset = p.preset();
     let page = preset.is_some_and(|x| x.settings.kind == PAGE);
     let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (area.bottom() - c.bottom - 16.0 * u).max(0.0));
-    let rects = chart_rects(below, if page { 3 } else { 2 }, u);
+    let rects = progress_rects(below, progress_charts(p), side_by_side(area, u) && preset.is_some(), u);
     let mean = |a| [(a, ACCENT), (tr.legend_mean, SERIES_MEAN)];
     match preset {
         None => {
@@ -553,6 +560,16 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
                 let s = series(&data.games, x.id, &w, Metric::Time);
                 draw_lines(f, m, rects[1], tr.time_title, mean(tr.legend_best), &s, &x_labels, &x_tips, 1000.0, &|v| chrono_label(v * 1000.0), tr.no_games, u);
             }
+            let texts = NoteTexts {
+                title: tr.notes_title,
+                mean_time: tr.legend_mean_time,
+                errors: tr.legend_errors,
+                best: tr.legend_best,
+                worst: tr.legend_worst,
+                empty: tr.no_games,
+                notes: SOLFEGE,
+            };
+            draw_note_bars(f, m, rects[rects.len() - 2], &texts, &note_stats(&data.games, x.id, &w), u);
         }
     }
     let played: Vec<f64> = time_played(&data.games, &w).into_iter().map(|ms| ms as f64).collect();

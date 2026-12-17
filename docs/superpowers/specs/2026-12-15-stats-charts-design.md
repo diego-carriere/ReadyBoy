@@ -118,6 +118,23 @@ is never touched; merging into `android` later will conflict in `stats_screen` (
   Escape (stays on the screen), each period, arrows, a page preset (three charts), empty preset, 1280×720 and a
   narrow window.
 
+## Notes chart (added later)
+
+A "Notes" chart for any preset (stream or page), under the score (and time) chart and before the time played; from
+960 units of width it shares a row with the time played. It follows the tab's filters: the preset and the whole
+window (every bucket of the period, `back` windows before the present).
+
+- Seven groups (Do..Si, octaves merged, `game::note_name`), two bars each: the mean response time (left, filled,
+  left axis in seconds) and the share of errors (right, outlined with a translucent fill, right axis in %). Both
+  axes have the same number of gridlines.
+- Errors = wrong answers plus notes that passed the bar unanswered, over the notes shown; the time is the mean over
+  the answers given, right or wrong. Abandoned games count. A note never shown has no bars.
+- Colour: green to red (through the accent amber), relative to each measure: its best note of the seven is green,
+  its worst red; all alike, all green. The legend shows the gradient and which bar is which. The tooltip of a note
+  gives both figures.
+- Data: `Db::stats_data` tallies `answers` per game and note name (`stats::Tally`); `stats::note_stats` sums them
+  over the window; `charts::draw_note_bars` draws.
+
 ## Left to the builder
 
 Exact sizes and colours within the palette, axis tick rounding, the drop-down's drawing, file placement of the

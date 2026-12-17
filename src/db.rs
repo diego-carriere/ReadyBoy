@@ -437,15 +437,17 @@ impl Db {
     /// days since 1970-01-01. `None` when the database is unavailable.
     pub fn stats_data(&self) -> Option<StatsData> {
         let q = "SELECT CAST(strftime('%s', date(started_at, 'unixepoch', 'localtime')) AS INTEGER) / 86400,
-                    preset_id, kind, score, finished, elapsed_ms, duration_ms
+                    preset_id, kind, score, finished, elapsed_ms, duration_ms, id
                  FROM games WHERE date(started_at, 'unixepoch', 'localtime') IS NOT NULL ORDER BY started_at, id";
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<StatsData> {
             let today = conn.query_row("SELECT CAST(strftime('%s', date('now', 'localtime')) AS INTEGER) / 86400", [], |r| r.get(0))?;
-            let games = conn
+            let mut ids = Vec::new();
+            let mut games = conn
                 .prepare(q)?
                 .query_map([], |r| {
                     let int = |i| r.get::<_, Value>(i).map(int);
+                    ids.push(int(7)?.unwrap_or(-1));
                     Ok(StatsGame {
                         day: int(0)?.unwrap_or(0),
                         preset: int(1)?,
@@ -454,9 +456,26 @@ impl Db {
                         finished: int(4)? == Some(1),
                         elapsed_ms: int(5)?,
                         duration_ms: int(6)?.unwrap_or(0),
+                        notes: Default::default(),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            // A never-answered note is no row: `seen` counts every answer, wrong ones and misses alike.
+            let index: HashMap<i64, usize> = ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+            let mut per_note = conn.prepare(
+                "SELECT game_id, note, COUNT(*), SUM(correct = 0), SUM(response_ms), COUNT(response_ms) FROM answers GROUP BY game_id, note",
+            )?;
+            let mut rows = per_note.query([])?;
+            while let Some(r) = rows.next()? {
+                let int = |i| r.get::<_, Value>(i).map(int);
+                let (Some(i), Some(note)) = (int(0)?.and_then(|id| index.get(&id).copied()), int(1)?.filter(|n| (0..=32).contains(n))) else { continue };
+                let t = &mut games[i].notes[crate::game::note_name(note as u8)];
+                let to_u32 = |v: Option<i64>| u32::try_from(v.unwrap_or(0)).unwrap_or(0);
+                t.seen += to_u32(int(2)?);
+                t.wrong += to_u32(int(3)?);
+                t.ms_sum += int(4)?.unwrap_or(0);
+                t.ms_n += to_u32(int(5)?);
+            }
             Ok(StatsData { today, games })
         };
         logged(read())
@@ -545,6 +564,7 @@ fn memory() -> Db {
 mod tests {
     use super::*;
     use crate::game::PAGE;
+    use crate::stats::Tally;
 
     #[test]
     fn flag_or_uses_the_default_only_when_missing() {
@@ -656,9 +676,24 @@ mod tests {
         db.save_game(&GameRecord { elapsed_ms: Some(30_000), preset_id: Some(2), ..rec(noon + 120, s, 3, false) });
         let d = db.stats_data().unwrap();
         assert!(d.today > 20_000);
-        let g = |preset, score, finished, elapsed_ms| StatsGame { day: 10, preset, kind: 0, score, finished, elapsed_ms, duration_ms: 120_000 };
+        let g = |preset, score, finished, elapsed_ms| StatsGame { day: 10, preset, kind: 0, score, finished, elapsed_ms, duration_ms: 120_000, notes: Default::default() };
         assert_eq!(d.games, [g(Some(1), 40, true, None), g(None, 7, true, None), g(Some(2), 3, false, Some(30_000))]);
         assert!(Db::disabled().stats_data().is_none());
+    }
+
+    #[test]
+    fn stats_data_tallies_answers_per_note_name() {
+        let db = memory();
+        let a = |note, key, correct, response_ms| Answer { note, key, correct, response_ms };
+        // Do in two octaves (notes 2 and 9), one Re answered wrong, one Do missed.
+        let answers = [a(2, Some(0), true, Some(800)), a(9, Some(0), true, Some(1200)), a(3, Some(0), false, Some(500)), a(2, None, false, None)];
+        db.save_game(&GameRecord { answers: &answers, ..played(86_400 * 10 + 43_200, Settings::default(), 2, Some(1)) });
+        db.save_game(&played(86_400 * 10 + 43_300, Settings::default(), 0, Some(1)));
+        let d = db.stats_data().unwrap();
+        assert_eq!(d.games[0].notes[0], Tally { seen: 3, wrong: 1, ms_sum: 2000, ms_n: 2 });
+        assert_eq!(d.games[0].notes[1], Tally { seen: 1, wrong: 1, ms_sum: 500, ms_n: 1 });
+        assert!(d.games[0].notes[2..].iter().all(|t| *t == Tally::default()));
+        assert_eq!(d.games[1].notes, [Tally::default(); 7]);
     }
 
     #[test]

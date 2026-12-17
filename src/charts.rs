@@ -217,6 +217,154 @@ pub fn draw_bars(f: &Fonts, m: Mouse, r: Rect, title: &str, values: &[f64], x_la
     }
 }
 
+/// Green, amber, red: `t` 0 is the best, 1 the worst.
+pub fn heat(t: f32) -> Color {
+    const GREEN: Color = Color::new(46.0 / 255.0, 157.0 / 255.0, 91.0 / 255.0, 1.0);
+    let t = t.clamp(0.0, 1.0);
+    let (a, b, k) = if t < 0.5 { (GREEN, ACCENT, t * 2.0) } else { (ACCENT, WRONG, t * 2.0 - 1.0) };
+    Color::new(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, 1.0)
+}
+
+/// Where `v` stands between the best (`min`, 0) and the worst (`max`, 1) of its measure; all alike: 0.
+fn relative(v: f64, min: f64, max: f64) -> f32 {
+    if max > min { ((v - min) / (max - min)) as f32 } else { 0.0 }
+}
+
+/// (step, top) of a percentage axis of exactly `k` steps (the other axis's), `top` at or above `max` and at most 100.
+/// shortcut: the step may be odd (33.3 for k = 3) when no round step fits under 100, rare, upgrade if it shows.
+pub fn percent_ticks(max: f64, k: usize) -> (f64, f64) {
+    let k = k.max(1) as f64;
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0].into_iter().find(|s| s * k >= max && s * k <= 100.0).unwrap_or(100.0 / k);
+    (step, step * k)
+}
+
+/// The tooltip's rounded figure: one decimal at most.
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// Texts of the Notes chart.
+pub struct NoteTexts<'a> {
+    pub title: &'a str,
+    pub mean_time: &'a str,
+    pub errors: &'a str,
+    pub best: &'a str,
+    pub worst: &'a str,
+    pub empty: &'a str,
+    /// Do..Si.
+    pub notes: [&'a str; 7],
+}
+
+/// Seven notes, two bars each: the mean response time (left, filled, axis in seconds on the left) and the share of
+/// errors (right, outlined, axis in % on the right). Each bar goes from green (the best of the seven) to red (the
+/// worst of the seven) for its own measure. `values` is (mean ms, error share 0..=1) per note, `None` when the note
+/// was never shown. The note under the pointer shows both figures.
+pub fn draw_note_bars(f: &Fonts, m: Mouse, r: Rect, t: &NoteTexts, values: &[(Option<f64>, Option<f64>); 7], u: f32) {
+    let Some(frame_plot) = frame(f, r, t.title, &[], u) else { return };
+    let right_axis = 44.0 * u;
+    let plot = Rect::new(frame_plot.x, frame_plot.y, frame_plot.w - right_axis, frame_plot.h);
+    if plot.w <= 20.0 * u {
+        return;
+    }
+    // Legend, from the right: the gradient only when it leaves the title its room.
+    let (pad, fs, y) = (14.0 * u, 14.0 * u, r.y + 22.0 * u);
+    let swatch = |x: f32, filled: bool| {
+        let c = TEXT_DIM;
+        draw_rectangle(x, y - 5.0 * u, 10.0 * u, 10.0 * u, if filled { c } else { Color { a: 0.35, ..c } });
+        if !filled {
+            draw_rectangle_lines(x, y - 5.0 * u, 10.0 * u, 10.0 * u, 2.0, c);
+        }
+    };
+    let mut x = r.right() - pad;
+    let title_end = r.x + pad + text_width(&f.bold, t.title, 18.0 * u) + 24.0 * u;
+    let gradient = 60.0 * u;
+    let scale_w = text_width(&f.regular, t.best, fs) + text_width(&f.regular, t.worst, fs) + gradient + 12.0 * u + 24.0 * u;
+    let swatches_w = text_width(&f.regular, t.mean_time, fs) + text_width(&f.regular, t.errors, fs) + 2.0 * 20.0 * u + 24.0 * u;
+    if x - swatches_w - scale_w >= title_end {
+        text_right(&f.regular, t.worst, x, y, fs, TEXT_DIM);
+        x -= text_width(&f.regular, t.worst, fs) + 6.0 * u;
+        for i in 0..24 {
+            let k = i as f32 / 24.0;
+            draw_rectangle(x - gradient + k * gradient, y - 5.0 * u, gradient / 24.0 + 0.5, 10.0 * u, heat(k));
+        }
+        x -= gradient + 6.0 * u;
+        text_right(&f.regular, t.best, x, y, fs, TEXT_DIM);
+        x -= text_width(&f.regular, t.best, fs) + 24.0 * u;
+    }
+    if x - swatches_w >= title_end {
+        text_right(&f.regular, t.errors, x, y, fs, TEXT_DIM);
+        x -= text_width(&f.regular, t.errors, fs) + 6.0 * u + 10.0 * u;
+        swatch(x, false);
+        x -= 14.0 * u;
+        text_right(&f.regular, t.mean_time, x, y, fs, TEXT_DIM);
+        x -= text_width(&f.regular, t.mean_time, fs) + 6.0 * u + 10.0 * u;
+        swatch(x, true);
+    }
+    if values.iter().all(|v| v.0.is_none() && v.1.is_none()) {
+        return centered(&f.regular, t.empty, plot, 18.0 * u, TEXT_DIM);
+    }
+    let range = |v: Vec<f64>| (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(0.0, f64::max));
+    let (time, err) = (range(values.iter().filter_map(|v| v.0).collect()), range(values.iter().filter_map(|v| v.1).collect()));
+    // Times in tenths of a second (a step is never below 1), errors in percent on the same gridlines.
+    let (step, top) = nice_ticks(if time.1 > 0.0 { time.1 / 100.0 } else { 0.0 }, 4);
+    let k = (top / step).round() as usize;
+    let (err_step, err_top) = percent_ticks(err.1 * 100.0, k);
+    let labels: Vec<String> = t.notes.iter().map(|n| n.to_string()).collect();
+    axes(f, plot, step, top, &|v| format!("{} s", round1(v / 10.0)), &labels, u);
+    for i in 0..=k {
+        let yy = plot.bottom() - i as f32 / k as f32 * plot.h;
+        text(&f.regular, &format!("{}%", round1(i as f64 * err_step)), plot.right() + 8.0 * u, yy, 13.0 * u, TEXT_DIM);
+    }
+    let slot = plot.w / 7.0;
+    let ptr = pointer(m);
+    let hover = plot.contains(ptr).then(|| (((ptr.x - plot.x) / slot) as usize).min(6));
+    for (i, (ms, share)) in values.iter().enumerate() {
+        let x0 = plot.x + i as f32 * slot;
+        if hover == Some(i) {
+            draw_rectangle(x0, plot.y, slot, plot.h, Color { a: 0.06, ..TEXT });
+        }
+        let w = slot * 0.3;
+        if let Some(v) = ms {
+            let h = (v / 100.0 / top) as f32 * plot.h;
+            draw_rectangle(x0 + slot * 0.5 - w - 1.0 * u, plot.bottom() - h, w, h, heat(relative(*v, time.0, time.1)));
+        }
+        if let Some(v) = share {
+            let (h, c) = ((v * 100.0 / err_top) as f32 * plot.h, heat(relative(*v, err.0, err.1)));
+            let bx = x0 + slot * 0.5 + 1.0 * u;
+            draw_rectangle(bx, plot.bottom() - h, w, h, Color { a: 0.35, ..c });
+            draw_rectangle_lines(bx, plot.bottom() - h, w, h, 2.0, c);
+        }
+    }
+    if let Some(i) = hover.filter(|&i| values[i].0.is_some() || values[i].1.is_some()) {
+        let figure = |label: &str, v: Option<String>| format!("{label}: {}", v.unwrap_or_else(|| "\u{2013}".into()));
+        let lines = [
+            t.notes[i].to_string(),
+            figure(t.mean_time, values[i].0.map(|v| format!("{} s", (v / 10.0).round() / 100.0))),
+            figure(t.errors, values[i].1.map(|v| format!("{}%", round1(v * 100.0)))),
+        ];
+        // Under the legend line, whatever the chart's height.
+        tooltip(f, Rect::new(r.x, r.y + 34.0 * u, r.w, r.h - 34.0 * u), vec2(plot.x + (i as f32 + 0.5) * slot, plot.y + plot.h * 0.6), &lines, u);
+    }
+}
+
+/// From 960 units of width the last two charts share a row.
+pub fn side_by_side(area: Rect, u: f32) -> bool {
+    area.w >= 960.0 * u
+}
+
+/// `n` charts like `chart_rects`, the last two sharing a row (half a width each) when `pair_last`.
+pub fn progress_rects(area: Rect, n: usize, pair_last: bool, u: f32) -> Vec<Rect> {
+    if !pair_last || n < 2 {
+        return chart_rects(area, n, u);
+    }
+    let mut r = chart_rects(area, n - 1, u);
+    let last = r.pop().unwrap_or_default();
+    let w = ((last.w - 16.0 * u) / 2.0).max(0.0);
+    r.push(Rect::new(last.x, last.y, w, last.h));
+    r.push(Rect::new(last.x + w + 16.0 * u, last.y, w, last.h));
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +381,43 @@ mod tests {
         let (step, top) = nice_ticks(37.0, 4);
         assert!([10.0, 20.0].contains(&step) && top >= 37.0 && top % step == 0.0);
         assert_eq!(nice_ticks(100.0, 4), (50.0, 100.0));
+    }
+
+    #[test]
+    fn heat_runs_green_to_red() {
+        let (best, mid, worst) = (heat(0.0), heat(0.5), heat(1.0));
+        assert!(best.g > best.r && worst.r > worst.g && mid.r > best.r && mid.g > worst.g);
+        assert_eq!((heat(-1.0), heat(2.0)), (best, worst));
+        assert_eq!((relative(5.0, 5.0, 5.0), relative(1.0, 1.0, 3.0), relative(3.0, 1.0, 3.0)), (0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn percent_axis_has_the_other_axis_steps() {
+        for k in 1..=8 {
+            for max in [0.0, 3.0, 12.0, 37.0, 74.0, 99.0, 100.0] {
+                let (step, top) = percent_ticks(max, k);
+                assert!(top >= max && top <= 100.0 + 1e-9 && (top / step - k as f64).abs() < 1e-9, "{k} {max}: {step} {top}");
+            }
+        }
+        assert_eq!(percent_ticks(37.0, 4), (10.0, 40.0));
+        assert_eq!(percent_ticks(90.0, 4), (25.0, 100.0));
+    }
+
+    #[test]
+    fn the_last_two_charts_can_share_a_row() {
+        let area = Rect::new(10.0, 200.0, 1200.0, 500.0);
+        assert!(side_by_side(area, 1.0) && !side_by_side(Rect { w: 959.0, ..area }, 1.0));
+        for (n, pair) in [(2, false), (2, true), (3, true), (4, true), (4, false)] {
+            let r = progress_rects(area, n, pair, 1.0);
+            assert_eq!(r.len(), n);
+            for (i, a) in r.iter().enumerate() {
+                assert!(a.x >= area.x - 0.01 && a.right() <= area.right() + 0.01 && a.y >= area.y && a.bottom() <= area.bottom() + 0.01);
+                assert!(r[i + 1..].iter().all(|b| !overlap(*a, *b)), "{n} {pair}");
+            }
+        }
+        let r = progress_rects(area, 3, true, 1.0);
+        assert_eq!((r[1].y, r[1].h, r[1].w), (r[2].y, r[2].h, r[2].w));
+        assert!(r[0].y < r[1].y && r[0].w > r[1].w);
     }
 
     #[test]
