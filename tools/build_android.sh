@@ -101,11 +101,14 @@ cp "$MQ/java/QuadNative.java" "$WORK/java/"
 # miniquad pads its view by the system bars; the display cutout (a notch) must count too, since from targetSdk 35 the
 # window may no longer opt out of it (layoutInDisplayCutoutMode is forced to "always"). The layouts then need no inset.
 # During a game the cutout is not padded: the game fills the whole screen, the notch hides a few pixels at an edge.
+# miniquad's onKey answers true for every key, which swallows the volume buttons: they are left to the system.
 sed -e "s/TARGET_PACKAGE_NAME/$APP_ID/" -e "s/LIBRARY_NAME/$LIB/" \
     -e 's/insets.getInsets(WindowInsets.Type.systemBars());/insets.getInsets(WindowInsets.Type.systemBars() | (MainActivity.readyboyGameOn ? 0 : WindowInsets.Type.displayCutout()));/' \
+    -e 's/public boolean onKey(View v, int keyCode, KeyEvent event) {/&\n        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false;/' \
     -e "/\/\/% MAIN_ACTIVITY_BODY/r tools/android/game_screen.java" \
     "$MQ/java/MainActivity.java" > "$WORK/java/MainActivity.java"
 grep -q 'readyboyGame' "$WORK/java/MainActivity.java" || { echo "build_android.sh: miniquad's MainActivity.java lost its MAIN_ACTIVITY_BODY hook" >&2; exit 1; }
+grep -q 'KEYCODE_VOLUME_UP' "$WORK/java/MainActivity.java" || { echo "build_android.sh: miniquad's MainActivity.java changed, the volume-key patch did not apply" >&2; exit 1; }
 grep -q 'readyboyGameOn ? 0' "$WORK/java/MainActivity.java" || { echo "build_android.sh: miniquad's MainActivity.java changed, the cutout patch did not apply" >&2; exit 1; }
 javac --release 8 -Xlint:-options -classpath "$JAR" -d "$WORK/classes" "$WORK/java/QuadNative.java" "$WORK/java/MainActivity.java"
 (cd "$WORK/classes" && find . -name '*.class' -print0 | xargs -0 "$BT/d8" --lib "$JAR" --min-api "$MIN_SDK" --output "$WORK")
