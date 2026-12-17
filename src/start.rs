@@ -970,15 +970,24 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         let u = if crate::platform::touch() { u.min(h / 560.0) } else { u };
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
-        let (area, result) = dialog(f, live, tr.settings, row * 5.0 + 140.0 * u, fs, u, true, "OK", None);
+        let gap = 16.0 * u;
+        let (area, result) = dialog(f, live, tr.settings, row * 3.0 + 140.0 * u + gap, fs, u, true, "OK", None);
         let voice_label = if matches!(voice, Some(VoiceState::Unavailable(_))) { tr.voice_unavailable } else { tr.voice };
-        for (i, label) in [tr.mute, tr.mute_duck, voice_label, tr.midi, tr.midi_octave].into_iter().enumerate() {
-            checkbox(f, live, Rect::new(area.x, area.y + i as f32 * row, area.w, row), label, &mut flags[i], fs);
+        // Groups: sound (two checkboxes on a line, then the volumes), then the answer sources (voice; MIDI and its octave on a line).
+        let half = area.w / 2.0;
+        let cell = |x: f32, y: f32, w: f32| Rect::new(area.x + x, area.y + y, w, row);
+        let sound_end = row + 140.0 * u;
+        let cells = [(tr.mute, 0, cell(0.0, 0.0, half)), (tr.mute_duck, 1, cell(half, 0.0, half)),
+            (voice_label, 2, cell(0.0, sound_end + gap, area.w)),
+            (tr.midi, 3, cell(0.0, sound_end + gap + row, half)), (tr.midi_octave, 4, cell(half, sound_end + gap + row, half))];
+        for (label, i, r) in cells {
+            checkbox(f, live, r, label, &mut flags[i], fs);
         }
+        draw_line(area.x, area.y + sound_end + gap / 2.0, area.x + area.w, area.y + sound_end + gap / 2.0, 1.0, BUTTON_DOWN);
         // Mute silences every sound: its volumes are greyed and locked.
         let muted = flags[0];
         for (i, label) in [tr.note_volume, tr.metronome_volume].into_iter().enumerate() {
-            let r = Rect::new(area.x, area.y + row * 5.0 + i as f32 * 70.0 * u, area.w, 62.0 * u);
+            let r = Rect::new(area.x, area.y + row + i as f32 * 70.0 * u, area.w, 62.0 * u);
             let v = &mut volumes[i];
             slider(f, if muted { Mouse::NONE } else { live }, r, label, &format!("{}%", *v * 10), ("0%", "100%"), 11, v, u);
             if muted {
