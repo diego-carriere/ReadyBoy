@@ -414,6 +414,46 @@ pub fn segment_at(r: Rect, n: usize, p: Vec2) -> Option<usize> {
     r.contains(p).then(|| (((p.x - r.x) / r.w * n as f32) as usize).min(n - 1))
 }
 
+/// Whether a slider whose hit area is `grab` takes the pointer this frame. A mouse drags it as soon as it is pressed.
+/// On a touch screen the finger may be scrolling the screen, so it only drags once it moves sideways past the slop,
+/// and a tap that lifts without moving sets it.
+pub fn slider_takes(m: Mouse, grab: Rect) -> bool {
+    takes(platform::touch(), platform::density(), m, grab)
+}
+
+fn takes(touch: bool, density: f32, m: Mouse, grab: Rect) -> bool {
+    if !grab.contains(m.press) {
+        return false;
+    }
+    if !touch {
+        return m.down;
+    }
+    let d = m.pos - m.press;
+    let slop = 8.0 * density;
+    if m.down { d.x.abs() > slop && d.x.abs() >= d.y.abs() } else { m.released && d.length() <= slop }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::*;
+
+    #[test]
+    fn a_touch_scroll_does_not_move_a_slider() {
+        let grab = Rect::new(0.0, 0.0, 400.0, 40.0);
+        let at = |x: f32, y: f32, down: bool, released: bool| Mouse { pos: vec2(x, y), down, released, press: vec2(100.0, 20.0), pressed: false };
+        // The press itself, a finger going straight down the screen, then the lift.
+        assert!(!takes(true, 1.0, at(100.0, 20.0, true, false), grab));
+        assert!(!takes(true, 1.0, at(104.0, 60.0, true, false), grab), "a vertical move is a scroll");
+        assert!(!takes(true, 1.0, at(104.0, 60.0, false, true), grab), "a lift after a scroll sets nothing");
+        // A sideways drag takes the pointer; a tap sets it on lift.
+        assert!(takes(true, 1.0, at(150.0, 22.0, true, false), grab));
+        assert!(takes(true, 1.0, at(103.0, 21.0, false, true), grab), "a tap sets it on lift");
+        // A mouse drags at once, as before.
+        assert!(takes(false, 1.0, at(100.0, 20.0, true, false), grab));
+        assert!(!takes(false, 1.0, at(100.0, 20.0, false, false), grab));
+    }
+}
+
 /// Label and value above a thin track with a knob, end labels below. Follows the mouse while the button is
 /// down and the press started on the track.
 #[allow(clippy::too_many_arguments)]
@@ -423,7 +463,7 @@ pub fn slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, ends: (&st
     let track = Rect::new(r.x + knob, cy - 3.0 * u, r.w - 2.0 * knob, 6.0 * u);
     let gh = (28.0 * u).max(touch_min());
     let grab = Rect::new(r.x, cy - gh / 2.0, r.w, gh);
-    if m.down && grab.contains(m.press) {
+    if slider_takes(m, grab) {
         *index = slider_pick(track, steps, m.pos.x);
     }
     let frac = if steps > 1 { (*index).min(steps - 1) as f32 / (steps - 1) as f32 } else { 0.0 };
@@ -444,7 +484,7 @@ pub fn mini_slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, steps
     let (fs, knob) = (15.0 * u, 7.0 * u);
     let (lw, vw, cy) = (r.w * 0.42, r.w * 0.16, r.y + r.h / 2.0);
     let track = Rect::new(r.x + lw + knob, cy - 2.0 * u, (r.w - lw - vw - 2.0 * knob - 8.0 * u).max(1.0), 4.0 * u);
-    if m.down && r.contains(m.press) {
+    if slider_takes(m, r) {
         *index = slider_pick(track, steps, m.pos.x);
     }
     let frac = if steps > 1 { (*index).min(steps - 1) as f32 / (steps - 1) as f32 } else { 0.0 };
