@@ -168,17 +168,20 @@ fn page_fit(w: f32, h: f32, clef: usize, bars: usize, buttons: bool, row: bool, 
         Some(density) => {
             let (min_px, by_width) = (PAGE_MIN_DP_RATIO * density, |ms: usize| free.w / (page::page_w(ms) + pad));
             let ms = (1..=page::MEASURES).rev().find(|&ms| by_width(ms) >= min_px).unwrap_or(1);
-            // Never smaller than legible: what does not fit in height scrolls.
-            (ms, by_width(ms).min(fit(ms).max(min_px)).max(0.0))
+            // Never smaller than legible: what does not fit in height scrolls, on a page as wide as the screen.
+            let all_in_view = fit(ms) >= min_px;
+            (ms, if all_in_view { by_width(ms).min(fit(ms)) } else { by_width(ms) }.max(0.0))
         }
     };
     let (pw, ph, pad) = (page::page_w(measures) * ratio, page::page_h(clef, measures, bars) * ratio, page::PAD * ratio);
-    let sheet_h = (ph + 2.0 * pad + hdr).min(free.h);
-    let sheet_top = m + ((ih - sheet_h - below) / 2.0).max(0.0);
+    // On a touch screen the sheet takes all the room (the page stays centred on it): no dark gap.
+    let sheet_h = if touch.is_some() { free.h } else { (ph + 2.0 * pad + hdr).min(free.h) };
+    let sheet_top = if touch.is_some() { free.y } else { m + ((ih - sheet_h - below) / 2.0).max(0.0) };
     let x = free.x + (free.w - pw) / 2.0;
-    let top = Rect::new(x - pad, sheet_top, pw + 2.0 * pad, hdr);
-    let page = Rect::new(x, top.bottom() + pad, pw, ph);
-    let view = Rect::new(x - pad, top.bottom(), pw + 2.0 * pad, (sheet_h - hdr).max(0.0));
+    let (sx, sw) = if touch.is_some() { (free.x, free.w) } else { (x - pad, pw + 2.0 * pad) };
+    let top = Rect::new(sx, sheet_top, sw, hdr);
+    let view = Rect::new(sx, top.bottom(), sw, (sheet_h - hdr).max(0.0));
+    let page = Rect::new(x, top.bottom() + ((view.h - ph) / 2.0).max(pad), pw, ph);
     let max_scroll = (ph + 2.0 * pad - view.h).max(0.0);
     let max_scroll = if max_scroll < 0.5 { 0.0 } else { max_scroll };
     let keys = if row { Rect::new(m, sheet_top + sheet_h + gap, iw, kh) } else { Rect::new((w - m - kw).max(0.0), m, kw, ih) };
@@ -883,6 +886,9 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
     let (notes, time) = (format!("{}/{}", g.cursor, g.total()), chrono_label(g.elapsed_ms(now)));
     let clef = g.settings.clef;
     let scroll = page_scroll(g.line_of(g.cursor.min(g.total().saturating_sub(1)), l.measures), page::line_h(clef) * l.ratio, l.view.h, l.max_scroll);
+    if platform::touch() {
+        draw_rectangle(l.top.x, l.top.y, l.top.w, l.view.bottom() - l.top.y, ui::PAPER);
+    }
     draw_page(f, g, Rect { y: l.page.y - scroll, ..l.page }, l.ratio, l.measures);
     if l.max_scroll > 0.0 {
         // The page is not clipped: cover what spills over the header and under the view.
