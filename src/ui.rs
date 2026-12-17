@@ -49,7 +49,6 @@ pub const NOTE_COLORS: [Color; 7] = [
 /// Light colour filters that tell the preset buttons apart: create (green), overwrite (blue), delete (red).
 pub const TINT_ADD: Color = Color::new(0.18, 0.62, 0.35, 0.4);
 pub const TINT_SET: Color = Color::new(0.25, 0.5, 0.95, 0.4);
-pub const TINT_DEL: Color = Color::new(0.85, 0.25, 0.25, 0.4);
 
 /// The brass of the active preset's rail.
 pub const ACCENT_LIGHT: Color = rgb(0xf3, 0xd5, 0x8c);

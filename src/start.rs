@@ -22,6 +22,8 @@ pub enum End {
 pub struct Editing {
     pub target: Option<i64>,
     pub text: String,
+    /// A long press opened the field: the finger's release, outside the field, is not a click away from it.
+    pub held: bool,
 }
 
 /// A preset action waiting for confirmation, with the number of games it concerns.
@@ -46,6 +48,8 @@ pub struct Start {
     metronome: usize,
     editing: Option<Editing>,
     confirm: Option<Confirm>,
+    /// The "⋯" menu of the preset bar when open (its scroll state).
+    menu: Option<ListScroll>,
     /// The "Game settings" section is open. Closed at each launch.
     open: bool,
     /// The last click on a preset: (its id, when), to spot a double click.
@@ -63,7 +67,7 @@ pub struct Start {
 
 impl Start {
     pub fn new(settings: Settings, metronome: usize, selected: Option<i64>) -> Start {
-        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, car: Carousel::default(), shown: None }
+        Start { settings, selected, drag: None, sound: None, best: None, metronome, editing: None, confirm: None, menu: None, open: false, last_click: None, scroll: Scroll::default(), long: LongPress::default(), keyboard: false, car: Carousel::default(), shown: None }
     }
 
     fn best(&mut self, db: &Db, preset: Option<i64>) -> Option<Best> {
@@ -81,7 +85,7 @@ impl Start {
     /// keys of every game).
     fn edit(&mut self, target: Option<i64>, text: String) {
         while get_char_pressed().is_some() {}
-        self.editing = Some(Editing { target, text });
+        self.editing = Some(Editing { target, text, held: false });
     }
 
     fn delete(&mut self, db: &Db, id: i64) {
@@ -199,6 +203,14 @@ pub fn check_name(text: &str, presets: &[Preset], target: Option<i64>) -> Result
         true => Err(NameError::Taken),
         false => Ok(name.to_owned()),
     }
+}
+
+/// What the "⋯" menu offers.
+#[derive(Clone, Copy)]
+enum Item {
+    Rename,
+    Delete,
+    Restore,
 }
 
 /// A preset block's height in units: 46; on a touch screen two 48 dp strips tall, or one when the screen is `compact`.
@@ -349,6 +361,11 @@ pub fn cell_slot(page: bool, melody: bool, cell: Cell) -> Option<usize> {
     shown[i].then(|| shown[..i].iter().filter(|&&b| b).count())
 }
 
+/// How many slider cells the game shows (see `cell_slot`).
+pub fn cell_count(page: bool, melody: bool) -> usize {
+    [!melody, !page, !page, true].iter().filter(|&&b| b).count()
+}
+
 /// GO needs a tune that fits when the game plays tunes.
 pub fn go_enabled(s: &Settings) -> bool {
     !s.melody || crate::melody::any_fits(s)
@@ -378,7 +395,7 @@ pub struct Flow {
     pub slider_y: f32,
     /// The metronome, the best score and GO share one row.
     pub wide: bool,
-    /// Height the screen needs with the section open, the four slider cells and the notes band at `BAND_MIN`.
+    /// Height the screen needs with the section open, its slider cells and the notes band at `BAND_MIN`.
     pub min_h: f32,
     metro_open: f32,
 }
@@ -387,6 +404,12 @@ pub struct Flow {
 /// touch screen too short for the closed screen): the title higher, a smaller margin under GO, and the metronome,
 /// the best score and GO on one row from 650 units of content.
 pub fn flow(cw: f32, free_h: f32, block_h: f32, compact: bool) -> Flow {
+    flow_for(cw, free_h, block_h, compact, 4)
+}
+
+/// `flow` for a game that shows `cells` slider cells (at most 4): fewer cells make fewer rows when the screen is
+/// narrow, and the metronome and GO rise under the last one instead of leaving a hole.
+pub fn flow_for(cw: f32, free_h: f32, block_h: f32, compact: bool, cells: usize) -> Flow {
     let cw = cw.max(0.0);
     let (head_y, bottom) = if compact { (8.0, 16.0) } else { (24.0, 48.0) };
     let strip_y = head_y + 76.0;
@@ -396,7 +419,7 @@ pub fn flow(cw: f32, free_h: f32, block_h: f32, compact: bool) -> Flow {
     let notes_y = hdr_y + 32.0 + if stacked { 264.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
     let cols = (((cw + COL_GAP) / (SLIDER_MIN + COL_GAP)).floor() as usize).clamp(1, 4);
-    let rows = 4_usize.div_ceil(cols) as f32;
+    let rows = cells.clamp(1, 4).div_ceil(cols) as f32;
     let wide = cw >= 960.0 || compact && cw >= 650.0;
     // Under the band: a gap, the slider rows, then the metronome with GO beside it or under it, and the margin.
     let tail = 8.0 + 90.0 * rows + if wide { 4.0 + 62.0 } else { 78.0 + 62.0 } + bottom;
@@ -534,7 +557,7 @@ fn scroll_to_show(offset: f32, top: f32, bottom: f32, h: f32, margin: f32) -> f3
     }
 }
 
-/// "set" (`set`) or "×" on a preset. A count that failed (logged) refuses the action rather than risk deleting
+/// "Save to" (`set`) or "Delete…" on a preset. A count that failed (logged) refuses the action rather than risk deleting
 /// games unconfirmed.
 fn preset_action(st: &mut Start, db: &Db, p: &Preset, set: bool) {
     if set && p.settings.same_game(&st.settings) {
@@ -542,7 +565,6 @@ fn preset_action(st: &mut Start, db: &Db, p: &Preset, set: bool) {
     }
     match (db.preset_games(p.id), set) {
         (Some(0), true) => st.overwrite(db, p.id),
-        (Some(0), false) => st.delete(db, p.id),
         (Some(games), true) => st.confirm = Some(Confirm::Overwrite { id: p.id, games }),
         (Some(games), false) => st.confirm = Some(Confirm::Delete { id: p.id, games }),
         (None, _) => {}
@@ -590,19 +612,33 @@ fn preset_block(f: &Fonts, m: Mouse, r: Rect, idx: usize, p: &Preset, look: Look
     m.clicked(r)
 }
 
-/// The name being typed, with a blinking cursor; `taken` outlines it in red and says so.
-fn name_field(f: &Fonts, r: Rect, text_: &str, taken: bool, tr: &Tr, u: f32) {
+/// The name being typed: a placeholder when empty, a blinking cursor, the count of characters and the OK (`Some(true)`,
+/// inert unless `valid`) and × (`Some(false)`) buttons; `taken` outlines it in red and says so.
+#[allow(clippy::too_many_arguments)]
+fn name_field(f: &Fonts, m: Mouse, r: Rect, text_: &str, taken: bool, valid: bool, tr: &Tr, u: f32) -> Option<bool> {
     rounded_rect(r, radius_of(r), BUTTON);
     rounded_outline(r, radius_of(r), 2.0 * u, if taken { WRONG_ON_DARK } else { ACCENT });
-    let (x, y, fs) = (r.x + 8.0 * u, r.y + r.h * 0.34, 16.0 * u);
+    let (side, pad) = (r.h - 8.0 * u, 4.0 * u);
+    let no = Rect::new(r.right() - pad - side, r.y + pad, side, side);
+    let ok = Rect::new(no.x - pad - side * 1.5, no.y, side * 1.5, side);
+    let (x, y, fs) = (r.x + 8.0 * u, r.y + r.h / 2.0, 16.0 * u);
+    if text_.is_empty() {
+        text(&f.regular, tr.name_hint, x, y, fs, TEXT_DIM);
+    }
     text(&f.bold, text_, x, y, fs, TEXT);
     if get_time().fract() < 0.5 {
         let cx = x + text_width(&f.bold, text_, fs) + 2.0 * u;
         draw_rectangle(cx, y - 0.5 * fs, 2.0 * u, fs, TEXT);
     }
-    if taken {
-        text(&f.regular, tr.name_taken, x, r.y + r.h * 0.72, 12.0 * u, TEXT);
+    // The count, or why the name cannot be used, left of the buttons.
+    let note = if taken { tr.name_taken.to_owned() } else { format!("{}/{NAME_MAX}", text_.chars().count()) };
+    text_right(&f.regular, &note, ok.x - 8.0 * u, y, 12.0 * u, if taken { WRONG_ON_DARK } else { TEXT_DIM });
+    let hit_ok = button_accent(f, if valid { m } else { Mouse::NONE }, ok, "OK", 14.0 * u);
+    if !valid {
+        rounded_rect(ok, radius_of(ok), Color { a: 0.6, ..BUTTON });
     }
+    let hit_no = draw_button(f, m, no, "×", 18.0 * u, false);
+    if hit_ok { Some(true) } else if hit_no { Some(false) } else { None }
 }
 
 pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&VoiceState>) -> Option<Screen> {
@@ -611,14 +647,17 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let u = start_unit(w, h).max(1e-3);
     // A touch screen too short for the closed screen gets the compact arrangement (no preset hints, one row of 48 dp).
     let compact = crate::platform::touch() && flow(content_w(w, u), h / u, block_h(u, false), false).closed_h() > h / u + 0.5;
-    let fl = flow(content_w(w, u), h / u, block_h(u, compact), compact);
+    let fl = flow_for(content_w(w, u), h / u, block_h(u, compact), compact, cell_count(st.settings.kind == PAGE, st.settings.melody));
     // What holds the keyboard is decided once, before anything is drawn (see `key_action`).
-    let open = match (&st.sound, &st.confirm, &st.editing, &st.drag) {
-        (Some(_), _, _, _) | (_, Some(_), _, _) => Open::Dialog,
-        (_, _, Some(_), _) => Open::Field,
-        (_, _, _, Some(_)) => Open::Drag,
+    // The "⋯" menu, like a dialog, reads Escape itself.
+    let open = match (&st.sound, &st.confirm, &st.menu, &st.editing, &st.drag) {
+        (Some(_), ..) | (_, Some(_), ..) | (_, _, Some(_), ..) => Open::Dialog,
+        (.., Some(_), _) => Open::Field,
+        (.., Some(_)) => Open::Drag,
         _ => Open::Nothing,
     };
+    // A confirmation opened this frame (from the menu) shows from the next: the click's release must not cancel it.
+    let confirming = st.confirm.is_some();
     let action = key_action(open, enter_pressed(), crate::platform::escape_pressed());
     match action {
         Some(KeyAction::Quit) => crate::platform::quit(),
@@ -723,6 +762,9 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
         if held && r.contains(m.press) && over && !dragged {
             st.edit(Some(p.id), p.name.clone());
+            if let Some(ed) = &mut st.editing {
+                ed.held = true;
+            }
         }
         let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
         if preset_block(f, bm, r, i, p, look, tr, u, !compact) {
@@ -744,32 +786,65 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             st.car.step(left, &blocks, cw);
         }
     }
-    // The actions: "+", "Rename", "set" and "×" (the last three act on the selected preset), or the name field over them.
+    // The actions, all on the left: "+ New", then "Save" and "Revert" once the preset is modified, and a "⋯" menu at the right end
+    // (Rename, Delete…, Restore built-in presets) after them; the name field replaces them while one is open.
     let bar = Rect::new(x0, (fl.strip_y + bh + 8.0) * u, cw, bh * u);
     let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
+    let modified = chosen.filter(|p| !p.settings.same_game(&st.settings));
+    let mut items = Vec::new();
+    if chosen.is_some() {
+        items.extend([(Item::Rename, tr.rename.to_owned()), (Item::Delete, format!("{}…", tr.delete))]);
+    }
+    if db.can_restore_presets() {
+        items.push((Item::Restore, tr.restore_presets.to_owned()));
+    }
+    let mut menu_button = None;
+    let (gap, fs, pad, bt_h) = (8.0 * u, 14.0 * u, 28.0 * u, (32.0 * u).max(touch_min()).min(bar.h));
+    let y = bar.y + (bar.h - bt_h) / 2.0;
     if st.editing.is_some() {
-        field = Some(bar);
+        // As tall as the buttons it replaces, not as the bar.
+        field = Some(Rect::new(bar.x, y, bar.w, bt_h));
     } else {
-        let enabled = [presets.len() < MAX_PRESETS, chosen.is_some(), chosen.is_some_and(|p| !p.settings.same_game(&st.settings)), chosen.is_some()];
-        // Four equal buttons spread over the bar's width, shorter than the bar (the name field takes all of it).
-        let (gap, bt_h) = (8.0 * u, (32.0 * u).max(touch_min()).min(bar.h));
-        let bt_w = (bar.w - 3.0 * gap) / 4.0;
-        for (i, (label, fs)) in [("+", 26.0), (tr.rename, 14.0), (tr.set, 14.0), ("×", 20.0)].into_iter().enumerate() {
-            let r = Rect::new(bar.x + i as f32 * (bt_w + gap), bar.y + (bar.h - bt_h) / 2.0, bt_w, bt_h);
-            let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
-            if let Some(c) = [Some(TINT_ADD), None, Some(TINT_SET), Some(TINT_DEL)][i] {
-                tint(r, radius_of(r), c, enabled[i] && r.contains(m.pos));
+        let width = |label: &str| (text_width(&f.bold, label, fs) + pad).max(touch_min());
+        let full = presets.len() >= MAX_PRESETS;
+        let new_label = if full { format!("{MAX_PRESETS} {}", tr.presets_max) } else { format!("+ {}", tr.new_preset) };
+        let menu_w = bt_h.max(touch_min());
+        let mut x = bar.x;
+        let mut button = |label: &str, enabled: bool, color: Option<Color>| {
+            let r = Rect::new(x, y, width(label), bt_h);
+            x = r.right() + gap;
+            let hit = draw_button(f, if enabled { m } else { Mouse::NONE }, r, label, fs, false);
+            if let Some(c) = color {
+                tint(r, radius_of(r), c, enabled && r.contains(m.pos));
             }
-            if !enabled[i] {
+            if !enabled {
                 rounded_rect(r, radius_of(r), Color { a: 0.6, ..SURFACE });
             }
-            match (hit, i, chosen) {
-                (true, 0, _) => st.edit(None, String::new()),
-                (true, 1, Some(p)) => st.edit(Some(p.id), p.name.clone()),
-                (true, k, Some(p)) => preset_action(st, db, p, k == 2),
-                _ => {}
+            hit
+        };
+        if button(&new_label, !full, Some(TINT_ADD)) {
+            st.edit(None, String::new());
+        }
+        if let Some(p) = modified {
+            if button(tr.save, true, Some(TINT_SET)) {
+                preset_action(st, db, p, true);
+            }
+            if button(tr.revert, true, None) {
+                st.settings = p.settings;
             }
         }
+        // All the buttons sit on the left, the menu's last: no gap in the middle of the bar.
+        let r = Rect::new(x, y, menu_w, bt_h);
+        let enabled = !items.is_empty();
+        if draw_button(f, if enabled { m } else { Mouse::NONE }, r, "…", 22.0 * u, false) {
+            st.menu = Some(ListScroll::default());
+        }
+        if !enabled {
+            rounded_rect(r, radius_of(r), Color { a: 0.6, ..SURFACE });
+        }
+        // The menu is drawn on the window, not on the scrolled screen: its button in window coordinates, and as wide as its longest item.
+        let list_w = (items.iter().map(|(_, l)| text_width(&f.bold, l, 16.0 * u)).fold(0.0, f32::max) + 2.0 * pad).max(r.w);
+        menu_button = Some(Rect::new(r.x.min(w - list_w).max(0.0), r.y - (scrolled - spare / 2.0), list_w, r.h));
     }
     // The soft keyboard follows the name field, and the field stays in view above it.
     if crate::platform::touch() {
@@ -786,10 +861,17 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             edit_text(&mut ed.text, std::iter::from_fn(get_char_pressed), is_key_pressed(KeyCode::Backspace));
         }
         let live = Mouse::now();
-        let outside = live.released && !r.contains(live.pos) && !r.contains(live.press);
+        let outside = live.released && !r.contains(live.pos) && !r.contains(live.press) && !ed.held;
+        if live.released {
+            ed.held = false;
+        }
         let check = check_name(&ed.text, &presets, ed.target);
-        name_field(f, r, &ed.text, check == Err(NameError::Taken), tr, u);
-        if action == Some(KeyAction::ConfirmName) || outside {
+        let hit = name_field(f, live, r, &ed.text, check == Err(NameError::Taken), check.is_ok(), tr, u);
+        // The keyboard can be hidden (Back) while the field stays: a tap on the field brings it back.
+        if hit.is_none() && crate::platform::touch() && live.clicked(r) {
+            macroquad::miniquad::window::show_keyboard(true);
+        }
+        if action == Some(KeyAction::ConfirmName) || hit == Some(true) {
             match (check, ed.target) {
                 (Ok(name), None) => {
                     if let Some(id) = db.add_preset(&name, &st.settings) {
@@ -801,10 +883,12 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
                     db.rename_preset(id, &name);
                     st.editing = None;
                 }
-                // A name already taken keeps the field open on Enter; a click elsewhere gives up.
-                (Err(NameError::Taken), _) if !outside => {}
+                // A name already taken keeps the field open; an empty one gives up.
+                (Err(NameError::Taken), _) => {}
                 _ => st.editing = None,
             }
+        } else if hit == Some(false) || outside {
+            st.editing = None;
         }
     }
 
@@ -863,13 +947,10 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             }
         } else if m.pressed {
             let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
-            // On a mouse, anywhere in the band grabs the nearer end. On a touch screen only a press near a head does, so a
-            // scroll that starts in the band is not taken for a drag.
-            let touch = crate::platform::touch();
-            let grab = heads.into_iter().filter(|(_, p)| {
-                let near = p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0);
-                if touch { near } else { band.contains(m.pos) || near }
-            });
+            // Only a press near a head grabs it (a click elsewhere in the band, or a scroll that starts there on a
+            // touch screen, is not a drag); a mouse gets a wider reach than a finger needs.
+            let reach = (if crate::platform::touch() { 12.0 } else { 20.0 } * u).max(touch_min() / 2.0);
+            let grab = heads.into_iter().filter(|(_, p)| p.distance(m.pos) <= reach);
             if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
                 st.drag = Some((end, st.settings));
             }
@@ -946,15 +1027,32 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // Dialogs are drawn on the window, not on the scrolled screen.
     set_default_camera();
     set_view(0.0, false);
-    // A dialog opened by this frame's click shows from the next frame: that click's release must not cancel it.
-    if open == Open::Dialog && let Some(c) = st.confirm {
+    // A menu or dialog opened by this frame's click shows from the next frame: that click's release must not cancel it.
+    if open == Open::Dialog && let Some(mut scroll) = st.menu.take() {
+        let labels: Vec<&str> = items.iter().map(|(_, l)| l.as_str()).collect();
+        let bounds = Rect::new(0.0, 0.0, w, h);
+        let result = menu_button.and_then(|b| dropdown_list(f, Mouse::now(), b, &labels, usize::MAX, &mut scroll, bounds, crate::platform::escape_pressed(), u));
+        match (result, chosen) {
+            (Some(Choice::Pick(i)), _) => match (items[i].0, chosen) {
+                (Item::Rename, Some(p)) => st.edit(Some(p.id), p.name.clone()),
+                (Item::Delete, Some(p)) => preset_action(st, db, p, false),
+                (Item::Restore, _) => {
+                    db.restore_presets();
+                }
+                _ => {}
+            },
+            (None, _) if menu_button.is_some() => st.menu = Some(scroll),
+            _ => {}
+        }
+    }
+    if open == Open::Dialog && confirming && let Some(c) = st.confirm {
         let (id, games, ok) = match c {
             Confirm::Overwrite { id, games } => (id, games, tr.overwrite),
             Confirm::Delete { id, games } => (id, games, tr.delete),
         };
         let name = presets.iter().find(|p| p.id == id).map_or("", |p| p.name.as_str());
         let (then, k) = (if matches!(c, Confirm::Overwrite { .. }) { tr.games_deleted } else { tr.games_kept }, usize::from(games != 1));
-        let body = format!("{games} {} {}", tr.games_word[k], then[k]);
+        let body = if games == 0 { tr.preset_unplayed.to_owned() } else { format!("{games} {} {}", tr.games_word[k], then[k]) };
         let (fs, live) = (20.0 * u, Mouse::now());
         let (area, result) = dialog(f, live, &format!("{ok} \"{name}\"?"), 40.0 * u, fs, u, true, ok, Some(tr.cancel));
         text(&f.regular, &body, area.x, area.y + area.h / 2.0, 18.0 * u, TEXT);
@@ -1334,6 +1432,18 @@ mod tests {
         assert_eq!(active(Some(1), &p, &Settings { interval: 4, ..s }), None);
         assert_eq!(active(None, &p, &s), None);
         assert_eq!(active(Some(99), &p, &s), None);
+    }
+
+    #[test]
+    fn fewer_slider_cells_leave_no_hole_above_the_metronome() {
+        assert_eq!((cell_count(false, false), cell_count(true, false), cell_count(false, true), cell_count(true, true)), (4, 2, 3, 1));
+        let narrow = |cells| flow_for(560.0, 2000.0, BLOCK_H, false, cells);
+        for cells in 1..=4 {
+            assert_eq!(narrow(cells).go_row(true).0, narrow(cells).slider_y + 90.0 * cells as f32, "{cells} cells");
+        }
+        assert!(narrow(1).min_h < narrow(4).min_h);
+        // Four columns: one row whatever the cells.
+        assert_eq!(flow_for(1232.0, 720.0, BLOCK_H, false, 1).go_row(true), flow(1232.0, 720.0, BLOCK_H, false).go_row(true));
     }
 
     #[test]

@@ -508,6 +508,18 @@ impl Db {
         Some(id)
     }
 
+    /// Whether a built-in preset is missing (by name) and there is room to add it back.
+    pub fn can_restore_presets(&self) -> bool {
+        let presets = self.presets.borrow();
+        presets.len() < MAX_PRESETS && DEFAULT_PRESETS.iter().any(|d| !presets.iter().any(|p| p.name == d.0))
+    }
+
+    /// Adds back the built-in presets no preset is named after, while there is room; returns how many.
+    pub fn restore_presets(&self) -> usize {
+        let missing: Vec<_> = DEFAULT_PRESETS.iter().filter(|d| !self.presets.borrow().iter().any(|p| p.name == d.0)).collect();
+        missing.into_iter().take_while(|d| self.add_preset(d.0, &default_settings(d)).is_some()).count()
+    }
+
     pub fn rename_preset(&self, id: i64, name: &str) {
         if let Some(p) = self.presets.borrow_mut().iter_mut().find(|p| p.id == id) {
             p.name = name.into();
@@ -745,6 +757,28 @@ mod tests {
         assert_eq!(db.presets().len(), MAX_PRESETS);
         assert_eq!(db.add_preset("one too many", &s), None);
         cleanup(&p);
+    }
+
+    #[test]
+    fn restore_adds_back_the_missing_built_ins_up_to_the_cap() {
+        for db in [memory(), Db::disabled()] {
+            assert!(!db.can_restore_presets());
+            let ids: Vec<_> = db.presets().iter().take(2).map(|p| p.id).collect();
+            for id in ids { db.delete_preset(id); }
+            let mine = db.add_preset("mine", &Settings::default()).unwrap();
+            assert!(db.can_restore_presets());
+            assert_eq!(db.restore_presets(), 2);
+            let names: Vec<_> = db.presets().iter().map(|p| p.name.clone()).collect();
+            assert_eq!(names.len(), DEFAULT_PRESETS.len() + 1);
+            assert!(names.iter().filter(|n| *n == "easy G").count() == 1 && db.presets().iter().any(|p| p.id == mine));
+            assert_eq!(db.restore_presets(), 0);
+            // With no room, nothing is added back.
+            db.delete_preset(mine);
+            db.rename_preset(db.presets()[0].id, "other");
+            for i in 0..MAX_PRESETS - DEFAULT_PRESETS.len() { db.add_preset(&format!("p{i}"), &Settings::default()); }
+            assert!(!db.can_restore_presets());
+            assert_eq!(db.restore_presets(), 0);
+        }
     }
 
     #[test]
