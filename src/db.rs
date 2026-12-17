@@ -141,6 +141,10 @@ pub struct GameRecord<'a> {
 }
 
 pub struct HistoryRow {
+    /// Local day number of the start, as in `StatsGame::day`.
+    pub epoch_day: i64,
+    /// The preset's id; `None` for a custom game.
+    pub preset_id: Option<i64>,
     /// Notes answered: the length of a finished page.
     pub total: i32,
     pub month: u8,
@@ -408,7 +412,8 @@ impl Db {
                     CAST(strftime('%d', g.started_at, 'unixepoch', 'localtime') AS INTEGER),
                     strftime('%H:%M', g.started_at, 'unixepoch', 'localtime'),
                     g.kind, g.clef, g.low, g.high, g.interval, g.duration_ms, g.max_speed, g.score, g.finished,
-                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name, g.half, g.eighth, g.melody, (SELECT COUNT(*) FROM answers WHERE game_id = g.id)
+                    g.id IN (SELECT id FROM best), g.elapsed_ms, p.name, g.half, g.eighth, g.melody, (SELECT COUNT(*) FROM answers WHERE game_id = g.id),
+                    CAST(strftime('%s', date(g.started_at, 'unixepoch', 'localtime')) AS INTEGER) / 86400, g.preset_id
                  FROM recent g LEFT JOIN presets p ON p.id = g.preset_id ORDER BY g.started_at DESC, g.id DESC");
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<Vec<HistoryRow>> {
@@ -417,6 +422,8 @@ impl Db {
                     let int = |i| r.get::<_, Option<i64>>(i);
                     Ok(HistoryRow {
                         total: narrow(int(18)?, 0, i64::from(i32::MAX), 0),
+                        epoch_day: int(19)?.unwrap_or(0),
+                        preset_id: int(20)?,
                         month: narrow(int(0)?, 0, 255, 0),
                         day: narrow(int(1)?, 0, 255, 0),
                         time: r.get::<_, Option<String>>(2)?.unwrap_or_default(),

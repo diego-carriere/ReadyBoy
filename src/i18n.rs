@@ -64,8 +64,6 @@ pub struct Tr {
     pub custom: &'static str,
     pub abandoned: &'static str,
     pub record_mark: &'static str,
-    /// Tab names of the Stats screen, in the order of `STATS_TABS`.
-    pub stats_tabs: [&'static str; 2],
     /// Period selector of the Progress tab: 7, 30, 90 and 365 days, and everything.
     pub periods: [&'static str; 5],
     pub score_title: &'static str,
@@ -145,7 +143,6 @@ pub static EN: Tr = Tr {
     custom: "custom",
     abandoned: "abandoned",
     record_mark: "★ best",
-    stats_tabs: ["History", "Progress"],
     periods: ["7 d", "30 d", "90 d", "365 d", "All"],
     score_title: "Score",
     right_answers: "Right answers",

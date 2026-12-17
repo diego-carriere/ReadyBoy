@@ -281,18 +281,7 @@ enum Screen {
     Page(Box<PageGame>, Option<i64>),
 }
 
-/// The tabs of the Stats screen, in order; their names are `Tr::stats_tabs`. A new tab is a variant here, its name,
-/// its state in `Stats` and its draw function in `stats_screen`.
-#[derive(Clone, Copy)]
-enum StatsTab {
-    History,
-    Progress,
-}
-const STATS_TABS: [StatsTab; 2] = [StatsTab::History, StatsTab::Progress];
-
 struct Stats {
-    /// Index in `STATS_TABS`.
-    tab: usize,
     history: History,
     progress: Progress,
 }
@@ -440,55 +429,45 @@ fn draw_star(cx: f32, cy: f32, rad: f32, color: Color) {
     }
 }
 
-/// Header (title, Home), the tab bar once there are several tabs, then the current tab.
+/// Header (title, Home), then the Progress page: controls, charts and the history of what they show.
 fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     let (w, h) = (screen_width(), screen_height());
     let (u, f) = (unit(w, h, STATS_MIN_W), &a.fonts);
     let (pad, head_h) = (24.0 * u, 64.0 * u);
-    // A short screen (a phone on its side: the desktop unit never gets here) puts the tab bar beside the title.
-    let compact = h < 560.0 * u;
-    let bar = if compact {
-        Rect::new(pad + 170.0 * u, pad / 2.0 + 4.0 * u, (w - 2.0 * pad - 170.0 * u - 156.0 * u).max(0.0), head_h - 8.0 * u)
-    } else {
-        Rect::new(pad, head_h + pad, w - 2.0 * pad, (40.0 * u).max(touch_min()))
-    };
-    let top = if STATS_TABS.len() > 1 && !compact { bar.bottom() + pad } else { head_h + pad };
+    let top = head_h + pad;
     let area = Rect::new(pad, top, w - 2.0 * pad, (h - top - pad).max(0.0));
-    let tab = STATS_TABS[st.tab.min(STATS_TABS.len() - 1)];
     // Decided once, at the start of the frame: the click or Escape that closes the list does nothing else.
-    let menu_open = matches!(tab, StatsTab::Progress) && st.progress.menu;
+    let menu_open = st.progress.menu;
+    // The charts keep a least height and the history a fixed one: the page scrolls (wheel, or a drag on touch) when they do not fit.
+    let need = if st.progress.data.is_some() { charts::content_h(area, progress_rows(&st.progress, area, u), u) + 16.0 * u + HISTORY_H * u } else { 0.0 };
+    let tall = Rect { h: area.h.max(need), ..area };
     let mut offset = 0.0;
-    match tab {
-        StatsTab::History => history_tab(a, tr, &mut st.history, area),
-        StatsTab::Progress => {
-            // On a touch screen the controls and charts scroll when the charts would get squeezed.
-            let need = if platform::touch() { charts::content_h(area, progress_rows(&st.progress, area, u), u) } else { 0.0 };
-            let tall = Rect { h: area.h.max(need), ..area };
-            if need > area.h {
-                let raw = Mouse::raw();
-                let feed = if menu_open || raw.pressed && !area.contains(raw.pos) { Mouse::NONE } else { raw };
-                let owned = st.progress.scroll.update(feed, need - area.h, 8.0 * platform::density(), get_frame_time());
-                offset = st.progress.scroll.offset;
-                set_view(offset, owned || menu_open);
-                let mut cam = Camera2D::from_display_rect(Rect::new(0.0, offset, w, h));
-                cam.zoom.y = -cam.zoom.y; // made for y up; the screen is y down
-                set_camera(&cam);
-            }
-            let m = if menu_open { Mouse::NONE } else { Mouse::now() };
-            progress_tab(a, tr, &mut st.progress, tall, m);
-            set_default_camera();
-            set_view(0.0, false);
+    if need > area.h {
+        let raw = Mouse::raw();
+        let on_list = history_rect(tall, u).contains(raw.pos + vec2(0.0, st.progress.scroll.offset));
+        let touch = platform::touch();
+        // Only a finger drags the page, and not from the history, which scrolls itself.
+        let feed = if !touch || menu_open || raw.pressed && (!area.contains(raw.pos) || on_list) { Mouse::NONE } else { raw };
+        let owned = st.progress.scroll.update(feed, need - area.h, 8.0 * platform::density(), get_frame_time());
+        if !touch && !on_list && !menu_open {
+            let s = &mut st.progress.scroll;
+            s.offset = (s.offset - mouse_wheel().1 * 100.0 * u).clamp(0.0, need - area.h);
         }
+        offset = st.progress.scroll.offset;
+        set_view(offset, owned || menu_open);
+        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, offset, w, h));
+        cam.zoom.y = -cam.zoom.y; // made for y up; the screen is y down
+        set_camera(&cam);
     }
     let m = if menu_open { Mouse::NONE } else { Mouse::now() };
-    // Tabs are not clipped: cover what spills over the header and the bottom margin.
+    progress_tab(a, tr, &mut st.progress, &mut st.history, tall, m, offset);
+    set_default_camera();
+    set_view(0.0, false);
+    // The page is not clipped: cover what spills over the header and the bottom margin.
     draw_rectangle(0.0, 0.0, w, area.y, BG);
     draw_rectangle(0.0, area.bottom(), w, h - area.bottom(), BG);
     text(&f.bold, tr.stats, pad, head_h / 2.0 + pad / 2.0, 32.0 * u, TEXT);
-    if STATS_TABS.len() > 1 {
-        let names: Vec<(&str, &str)> = tr.stats_tabs.iter().map(|n| ("", *n)).collect();
-        segmented(f, m, bar, &names, &mut st.tab, u);
-    }
+    let m = if menu_open { Mouse::NONE } else { Mouse::now() };
     let back = Rect::new(w - pad - 140.0 * u, pad / 2.0 + 4.0 * u, 140.0 * u, head_h - 8.0 * u);
     if button_hint(f, m, back, tr.home, tr.esc, 18.0 * u, false) || (platform::escape_pressed() && !menu_open) {
         return Some(Screen::Start);
@@ -497,6 +476,14 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
         progress_list(a, &mut st.progress, Rect { y: area.y - offset, ..area });
     }
     None
+}
+
+/// Height of the history list, in units: about seven rows.
+const HISTORY_H: f32 = 330.0;
+
+/// The history list: the bottom of the page.
+fn history_rect(page: Rect, u: f32) -> Rect {
+    Rect::new(page.x, page.bottom() - HISTORY_H * u, page.w, HISTORY_H * u)
 }
 
 /// How many charts the Progress tab shows now.
@@ -515,8 +502,9 @@ fn progress_rows(p: &Progress, area: Rect, u: f32) -> usize {
     if side_by_side(area, u) && p.preset().is_some() { n.saturating_sub(1) } else { n }
 }
 
-/// The Progress tab: controls, then the score chart(s) of the chosen preset and the time played by every game.
-fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
+/// The Progress page: controls, then the score chart(s) of the chosen preset, the time played by every game and
+/// the history of the games the preset and the period select.
+fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, hist: &mut History, area: Rect, m: Mouse, shift: f32) {
     let (u, f) = (unit(screen_width(), screen_height(), STATS_MIN_W), &a.fonts);
     if p.data.is_none() {
         return centered(&f.regular, tr.progress_unavailable, area, 22.0 * u, TEXT_DIM);
@@ -544,7 +532,8 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
     let x_tips: Vec<String> = (0..w.buckets.len()).map(|i| bucket_title(&w, i, &tr.months)).collect();
     let preset = p.preset();
     let page = preset.is_some_and(|x| x.settings.kind == PAGE);
-    let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (area.bottom() - c.bottom - 16.0 * u).max(0.0));
+    let list = history_rect(area, u);
+    let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (list.y - 16.0 * u - c.bottom - 16.0 * u).max(0.0));
     let rects = progress_rects(below, progress_charts(p), side_by_side(area, u) && preset.is_some(), u);
     let mean = |a| [(a, ACCENT), (tr.legend_mean, SERIES_MEAN)];
     match preset {
@@ -576,6 +565,9 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
     let unit_ms = time_unit(played.iter().copied().fold(0.0, f64::max));
     let label = |v: f64| if unit_ms < 3_600_000.0 { format!("{} min", round1(v)) } else { format!("{} h", round1(v)) };
     draw_bars(f, m, rects[rects.len() - 1], tr.time_played, &played, &x_labels, &x_tips, unit_ms, &label, tr.no_games, u);
+    let (first, last) = (w.buckets.first().map_or(i64::MIN, |b| b.first), w.buckets.last().map_or(i64::MAX, |b| b.last));
+    let id = preset.map(|x| x.id);
+    history_tab(a, tr, hist, list, &|r| r.preset_id == id && (first..=last).contains(&r.epoch_day), m, shift);
 }
 
 /// The open preset list, drawn last so it covers the charts.
@@ -591,22 +583,25 @@ fn progress_list(a: &Assets, p: &mut Progress, area: Rect) {
     }
 }
 
-/// The games, newest first, scrolled with the wheel.
-fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
+/// The games `keep` selects, newest first, in a list of a fixed size that scrolls with the wheel or a finger.
+/// `shift` is how far the page is scrolled, for the raw touch position.
+fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect, keep: &dyn Fn(&HistoryRow) -> bool, m: Mouse, shift: f32) {
     let (u, f) = (unit(screen_width(), screen_height(), STATS_MIN_W), &a.fonts);
     // On a narrow screen (a phone held upright: the unit is at its floor there) a row takes two lines.
     let narrow = list.w < 700.0 * u;
     let (pad, row_h, fs) = (24.0 * u, if narrow { 64.0 * u } else { 44.0 * u }, if narrow { 16.0 * u } else { 18.0 * u });
     let unavailable = hist.rows.is_none();
-    let rows = hist.rows.as_deref().unwrap_or_default();
+    let rows: Vec<_> = hist.rows.as_deref().unwrap_or_default().iter().filter(|(_, r)| keep(r)).collect();
     let scroll = &mut hist.scroll;
     let content_h = rows.len() as f32 * row_h;
-    *scroll = clamp_scroll(*scroll - mouse_wheel().1 * 3.0 * row_h, content_h, list.h);
+    draw_rectangle(list.x, list.y, list.w, list.h, BG);
+    let wheel = if list.contains(m.pos) { mouse_wheel().1 } else { 0.0 };
+    *scroll = clamp_scroll(*scroll - wheel * 3.0 * row_h, content_h, list.h);
     if platform::touch() {
         hist.drag.offset = *scroll;
-        let m = Mouse::raw();
-        let inside = list.contains(m.pos) || hist.drag.dragging();
-        hist.drag.update(if inside { m } else { Mouse::NONE }, content_h - list.h, 8.0 * platform::density(), get_frame_time());
+        let raw = Mouse::raw();
+        let inside = list.contains(raw.pos + vec2(0.0, shift)) || hist.drag.dragging();
+        hist.drag.update(if inside { raw } else { Mouse::NONE }, content_h - list.h, 8.0 * platform::density(), get_frame_time());
         *scroll = hist.drag.offset;
     }
     // Only the visible rows are measured and drawn.
@@ -617,7 +612,12 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
     for (i, (c, r)) in rows.iter().enumerate().take(last).skip(first) {
         let y = list.y + i as f32 * row_h - *scroll;
         if i % 2 == 0 {
-            draw_rectangle(list.x, y, list.w, row_h, SURFACE);
+            let (top, bottom) = (y.max(list.y), (y + row_h).min(list.bottom()));
+            draw_rectangle(list.x, top, list.w, bottom - top, SURFACE);
+        }
+        // The list is not clipped: a row's text shows once the row is whole.
+        if y < list.y || y + row_h > list.bottom() {
+            continue;
         }
         let (mid, dim) = (y + row_h / 2.0, if r.finished { TEXT } else { TEXT_DIM });
         let mark = if r.record { ACCENT } else { TEXT_DIM };
@@ -660,6 +660,8 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
     }
     if unavailable {
         centered(&f.regular, tr.history_unavailable, list, 22.0 * u, TEXT_DIM);
+    } else if rows.is_empty() {
+        centered(&f.regular, tr.no_games, list, 22.0 * u, TEXT_DIM);
     }
 }
 
@@ -1287,20 +1289,20 @@ mod tests {
 
     #[test]
     fn history_labels() {
-        let row = HistoryRow { total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings::default(),
+        let row = HistoryRow { epoch_day: 0, preset_id: None, total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings::default(),
                                score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
         assert_eq!(history_columns(&i18n::EN, &row), ["Nov 30 21:42", "G clef · easy G", "2 min", "48", "★ best"].map(String::from));
-        let custom = HistoryRow { settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
+        let custom = HistoryRow { epoch_day: 0, preset_id: None, settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
                                   finished: false, record: false, time: row.time.clone(), preset: None, ..row };
         assert_eq!(history_columns(&i18n::EN, &custom)[1..], ["G and F clefs · custom", "1 min 30", "–", "abandoned"].map(String::from));
-        let page = HistoryRow { settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71,
+        let page = HistoryRow { epoch_day: 0, preset_id: None, settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71,
                                 preset: Some("easy G+F".into()), ..row };
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));
         // A melody page ends on a tune: its length is not the page's nominal count.
         let tunes = HistoryRow { settings: Settings { melody: true, ..page.settings }, ..page };
         assert_eq!(history_columns(&i18n::EN, &tunes)[1], "Page · G and F clefs · Melodies · easy G+F");
         assert_eq!(history_columns(&i18n::EN, &HistoryRow { total: 131, ..tunes })[3], "71/131");
-        let stream = HistoryRow { total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings { melody: true, ..Settings::default() },
+        let stream = HistoryRow { epoch_day: 0, preset_id: None, total: 0, month: 11, day: 30, time: "21:42".into(), settings: Settings { melody: true, ..Settings::default() },
                                   score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
         assert_eq!(history_columns(&i18n::EN, &stream)[1], "G clef · Melodies · easy G");
     }
