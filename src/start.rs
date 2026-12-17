@@ -567,11 +567,15 @@ fn preset_width(f: &Fonts, p: &Preset, tr: &Tr, u: f32, max: f32, hint: bool) ->
 
 /// A preset: name and hint ("21 notes · Stream" or "modified"), centred. True when clicked.
 #[allow(clippy::too_many_arguments)]
-fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32, hint: bool) -> bool {
+fn preset_block(f: &Fonts, m: Mouse, r: Rect, idx: usize, p: &Preset, look: Look, tr: &Tr, u: f32, hint: bool) -> bool {
     let on = look == Look::Active;
-    draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
+    // A rail along the bottom in the colour of the preset's place in the list, as on the note buttons.
+    let (rad, rail) = (radius_of(r), r.h * 0.09);
+    rounded_rect(r, rad, if on { ACCENT_LIGHT } else { NOTE_COLORS[idx % 7] });
+    let body = Rect::new(r.x, r.y, r.w, r.h - rail);
+    rounded_rect_corners(body, [rad, rad, rad * 0.5, rad * 0.5], if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
     if look == Look::Modified {
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * u, ACCENT);
+        rounded_outline(r, rad, 2.0 * u, ACCENT);
     }
     let (fg, dim) = if on { (BG, BG) } else { (TEXT, TEXT_DIM) };
     // Half the padding is enough to draw the text in: the block was measured to fit it, to the pixel.
@@ -588,8 +592,8 @@ fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u
 
 /// The name being typed, with a blinking cursor; `taken` outlines it in red and says so.
 fn name_field(f: &Fonts, r: Rect, text_: &str, taken: bool, tr: &Tr, u: f32) {
-    draw_rectangle(r.x, r.y, r.w, r.h, BUTTON);
-    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * u, if taken { WRONG } else { ACCENT });
+    rounded_rect(r, radius_of(r), BUTTON);
+    rounded_outline(r, radius_of(r), 2.0 * u, if taken { WRONG_ON_DARK } else { ACCENT });
     let (x, y, fs) = (r.x + 8.0 * u, r.y + r.h * 0.34, 16.0 * u);
     text(&f.bold, text_, x, y, fs, TEXT);
     if get_time().fract() < 0.5 {
@@ -721,7 +725,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             st.edit(Some(p.id), p.name.clone());
         }
         let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
-        if preset_block(f, bm, r, p, look, tr, u, !compact) {
+        if preset_block(f, bm, r, i, p, look, tr, u, !compact) {
             st.settings = p.settings;
             st.selected = Some(p.id);
             if !crate::platform::touch() && is_double_click(st.last_click, p.id, now) {
@@ -754,10 +758,10 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             let r = Rect::new(bar.x + i as f32 * (bt_w + gap), bar.y + (bar.h - bt_h) / 2.0, bt_w, bt_h);
             let hit = draw_button(f, if enabled[i] { m } else { Mouse::NONE }, r, label, fs * u, false);
             if let Some(c) = [Some(TINT_ADD), None, Some(TINT_SET), Some(TINT_DEL)][i] {
-                tint(r, c, enabled[i] && r.contains(m.pos));
+                tint(r, radius_of(r), c, enabled[i] && r.contains(m.pos));
             }
             if !enabled[i] {
-                draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.6, ..SURFACE });
+                rounded_rect(r, radius_of(r), Color { a: 0.6, ..SURFACE });
             }
             match (hit, i, chosen) {
                 (true, 0, _) => st.edit(None, String::new()),
@@ -807,7 +811,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // The "Game settings" header.
     let hdr = Rect::new(x0, fl.hdr_y * u, cw, 28.0 * u);
     let hover = hdr.contains(m.pos);
-    draw_rectangle(hdr.x, hdr.y, hdr.w, hdr.h, if hover { BUTTON } else { SURFACE });
+    rounded_rect(hdr, radius_of(hdr), if hover { BUTTON } else { SURFACE });
     let (cy, fg) = (hdr.y + hdr.h / 2.0, if hover { TEXT } else { TEXT_DIM });
     let (tx, ty) = (hdr.x + 12.0 * u, 5.0 * u);
     if st.open {
@@ -928,7 +932,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     }
     let go_clicked = button_hint(f, if playable { m } else { Mouse::NONE }, go, "GO!", tr.enter, 28.0 * u, true);
     if !playable {
-        draw_rectangle(go.x, go.y, go.w, go.h, Color { a: 0.6, ..BG });
+        rounded_rect(go, radius_of(go), Color { a: 0.6, ..BG });
     }
     if playable && (go_clicked || action == Some(KeyAction::Go)) {
         db.save_settings(&st.settings);

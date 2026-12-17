@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::{EventHandler, TouchPhase};
+use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::prelude::*;
 
 use crate::platform;
@@ -12,33 +13,151 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
 }
 
-pub const BG: Color = rgb(0x15, 0x17, 0x1c);
-pub const SURFACE: Color = rgb(0x1c, 0x1f, 0x26);
-pub const BUTTON: Color = rgb(0x26, 0x2a, 0x33);
-pub const BUTTON_DOWN: Color = rgb(0x34, 0x39, 0x46);
-pub const TEXT: Color = rgb(0xee, 0xf0, 0xf4);
-pub const TEXT_DIM: Color = rgb(0x9a, 0xa1, 0xb0);
-pub const ACCENT: Color = rgb(0xff, 0xbe, 0x46);
-pub const PAPER: Color = rgb(0xfb, 0xf8, 0xf1);
-pub const INK: Color = rgb(0x14, 0x14, 0x14);
-pub const STAFF_LINE: Color = rgb(0x2a, 0x2a, 0x2a);
-pub const BAR: Color = rgb(0xb9, 0xb2, 0xa3);
-// Darkened from #d33a3a: that was 4.46:1 on PAPER, AA text needs 4.5.
-pub const WRONG: Color = rgb(0xd1, 0x38, 0x38);
+pub const BG: Color = rgb(0x0d, 0x2a, 0x21);
+pub const SURFACE: Color = rgb(0x15, 0x3a, 0x2e);
+pub const BUTTON: Color = rgb(0x1f, 0x4d, 0x3d);
+pub const BUTTON_DOWN: Color = rgb(0x2a, 0x63, 0x50);
+pub const TEXT: Color = rgb(0xf6, 0xef, 0xd9);
+pub const TEXT_DIM: Color = rgb(0xb7, 0xc9, 0xbb);
+/// Brass.
+pub const ACCENT: Color = rgb(0xe3, 0xb8, 0x5a);
+pub const PAPER: Color = rgb(0xf4, 0xee, 0xdd);
+pub const INK: Color = rgb(0x16, 0x14, 0x0f);
+pub const STAFF_LINE: Color = rgb(0x4a, 0x45, 0x38);
+pub const BAR: Color = rgb(0xa7, 0x9c, 0x80);
+/// The hairline edge of a card.
+pub const EDGE: Color = rgb(0x3f, 0x75, 0x61);
+// AA text needs 4.5:1 on PAPER (#d33a3a was 4.46, #d13838 is 4.18 on the new paper).
+pub const WRONG: Color = rgb(0xc4, 0x2d, 0x2d);
+/// `WRONG` for text on the dark background (the time running out): the paper's red is too dark there.
+pub const WRONG_ON_DARK: Color = rgb(0xff, 0x7a, 0x6b);
 /// A right answer on the page.
 pub const RIGHT: Color = rgb(0x1e, 0x7a, 0x46);
 pub const RIGHT_HALO: Color = Color::new(46.0 / 255.0, 157.0 / 255.0, 91.0 / 255.0, 0.35);
 pub const CURRENT: Color = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, 0.2);
+/// One muted colour per note name (Do ... Si, `note_name`): the rail of a note button, a note on the ambitus, the
+/// column behind the current note. Dark text (`INK`) reads on all of them; the name is always written too.
+pub const NOTE_COLORS: [Color; 7] = [
+    rgb(0xd4, 0x69, 0x4a),
+    rgb(0xe0, 0xa4, 0x3a),
+    rgb(0xb8, 0xb8, 0x4a),
+    rgb(0x4a, 0xa5, 0x7a),
+    rgb(0x3f, 0x9b, 0xb0),
+    rgb(0x5b, 0x7f, 0xd0),
+    rgb(0xc7, 0x5b, 0x86),
+];
 /// Light colour filters that tell the preset buttons apart: create (green), overwrite (blue), delete (red).
 pub const TINT_ADD: Color = Color::new(0.18, 0.62, 0.35, 0.4);
 pub const TINT_SET: Color = Color::new(0.25, 0.5, 0.95, 0.4);
 pub const TINT_DEL: Color = Color::new(0.85, 0.25, 0.25, 0.4);
 
-/// Lays a colour filter over a button; a hovered one is stronger.
-pub fn tint(r: Rect, c: Color, hover: bool) {
-    draw_rectangle(r.x, r.y, r.w, r.h, Color { a: if hover { c.a * 1.5 } else { c.a }, ..c });
+/// The brass of the active preset's rail.
+pub const ACCENT_LIGHT: Color = rgb(0xf3, 0xd5, 0x8c);
+
+/// A corner radius no rectangle reaches: the shape becomes a pill.
+pub const R_PILL: f32 = 999.0;
+/// Corners per quarter circle.
+const ARC_SEGS: usize = 8;
+
+/// The outline of `r` with a radius per corner (top-left, top-right, bottom-right, bottom-left), clockwise from
+/// the top-left arc. A radius is capped at half the shorter side, so `R_PILL` makes a capsule.
+fn rounded_points(r: Rect, radii: [f32; 4]) -> Vec<Vec2> {
+    let cap = (r.w.min(r.h) / 2.0).max(0.0);
+    let rad = radii.map(|v| v.clamp(0.0, cap));
+    // (centre, first angle) of each corner's arc, in screen coordinates (y down).
+    let arcs = [
+        (vec2(r.x + rad[0], r.y + rad[0]), 180.0_f32),
+        (vec2(r.right() - rad[1], r.y + rad[1]), 270.0),
+        (vec2(r.right() - rad[2], r.bottom() - rad[2]), 0.0),
+        (vec2(r.x + rad[3], r.bottom() - rad[3]), 90.0),
+    ];
+    let mut pts = Vec::with_capacity(4 * (ARC_SEGS + 1));
+    for (i, (c, a0)) in arcs.into_iter().enumerate() {
+        for k in 0..=ARC_SEGS {
+            let a = (a0 + 90.0 * k as f32 / ARC_SEGS as f32).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * rad[i]);
+        }
+    }
+    pts
 }
-pub const DIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
+
+fn vertex(p: Vec2, c: Color) -> Vertex {
+    Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, c)
+}
+
+/// A filled rectangle with rounded corners, one radius per corner. One mesh, so a see-through colour is not
+/// blended twice where shapes would overlap.
+pub fn rounded_rect_corners(r: Rect, radii: [f32; 4], color: Color) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let pts = rounded_points(r, radii);
+    let n = pts.len() as u16;
+    let mut vertices = vec![vertex(r.center(), color)];
+    vertices.extend(pts.into_iter().map(|p| vertex(p, color)));
+    let indices = (0..n).flat_map(|i| [0, 1 + i, 1 + (i + 1) % n]).collect();
+    draw_mesh(&Mesh { vertices, indices, texture: None });
+}
+
+/// A filled rectangle, the same radius `radius` (in pixels) on every corner.
+pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
+    rounded_rect_corners(r, [radius; 4], color);
+}
+
+/// The outline of a rounded rectangle, `width` thick, drawn inside `r`.
+pub fn rounded_outline(r: Rect, radius: f32, width: f32, color: Color) {
+    if r.w <= 2.0 * width || r.h <= 2.0 * width {
+        return;
+    }
+    let inner = Rect::new(r.x + width, r.y + width, r.w - 2.0 * width, r.h - 2.0 * width);
+    let (outer, inside) = (rounded_points(r, [radius; 4]), rounded_points(inner, [(radius - width).max(0.0); 4]));
+    let n = outer.len();
+    let vertices: Vec<Vertex> = outer.iter().chain(&inside).map(|&p| vertex(p, color)).collect();
+    let indices = (0..n).flat_map(|i| {
+        let j = (i + 1) % n;
+        let (a, b, c, d) = (i as u16, j as u16, (n + i) as u16, (n + j) as u16);
+        [a, b, c, b, d, c]
+    });
+    draw_mesh(&Mesh { vertices, indices: indices.collect(), texture: None });
+}
+
+/// What a rounded rectangle cuts off at the corners whose radius is not 0, filled with `color`: draw it over
+/// whatever spilled past the rounded corners.
+pub fn corner_fillets(r: Rect, radii: [f32; 4], color: Color) {
+    let pts = rounded_points(r, radii);
+    let squares = [vec2(r.x, r.y), vec2(r.right(), r.y), vec2(r.right(), r.bottom()), vec2(r.x, r.bottom())];
+    for (i, sq) in squares.into_iter().enumerate() {
+        if radii[i] <= 0.0 {
+            continue;
+        }
+        let arc = &pts[i * (ARC_SEGS + 1)..(i + 1) * (ARC_SEGS + 1)];
+        let mut vertices = vec![vertex(sq, color)];
+        vertices.extend(arc.iter().map(|&p| vertex(p, color)));
+        let indices = (0..ARC_SEGS as u16).flat_map(|k| [0, 1 + k, 2 + k]).collect();
+        draw_mesh(&Mesh { vertices, indices, texture: None });
+    }
+}
+
+/// A card: filled, with a hairline edge in `EDGE`.
+pub fn card(r: Rect, radius: f32, fill: Color) {
+    rounded_rect(r, radius, EDGE);
+    rounded_rect(Rect::new(r.x + 1.0, r.y + 1.0, (r.w - 2.0).max(0.0), (r.h - 2.0).max(0.0)), (radius - 1.0).max(0.0), fill);
+}
+
+/// Lays a colour filter over a button; a hovered one is stronger.
+pub fn tint(r: Rect, radius: f32, c: Color, hover: bool) {
+    rounded_rect(r, radius, Color { a: if hover { c.a * 1.5 } else { c.a }, ..c });
+}
+pub const DIM: Color = Color::new(0.02, 0.07, 0.05, 0.72);
+/// The ivory of a note button, held under the pointer, and its key letter (4.5:1 on the ivory).
+const KEY: Color = PAPER;
+const KEY_HOVER: Color = rgb(0xe6, 0xdf, 0xc8);
+const KEY_HINT: Color = rgb(0x6b, 0x62, 0x52);
+
+/// The radius of a button or cell of rectangle `r`, in pixels: a third of its height.
+pub fn radius_of(r: Rect) -> f32 {
+    r.h * 0.32
+}
 const ACCENT_DOWN: Color = Color::new(ACCENT.r * 0.8, ACCENT.g * 0.8, ACCENT.b * 0.8, 1.0);
 const BUTTON_HOVER: Color = Color::new((BUTTON.r + BUTTON_DOWN.r) / 2.0, (BUTTON.g + BUTTON_DOWN.g) / 2.0, (BUTTON.b + BUTTON_DOWN.b) / 2.0, 1.0);
 
@@ -333,7 +452,7 @@ pub fn draw_button(f: &Fonts, m: Mouse, r: Rect, label: &str, fs: f32, accent: b
         (false, _, true) => BUTTON_HOVER,
         _ => BUTTON,
     };
-    draw_rectangle(r.x, r.y, r.w, r.h, color);
+    rounded_rect(r, radius_of(r), color);
     if !label.is_empty() {
         centered(&f.bold, label, r, fs, if accent { BG } else { TEXT });
     }
@@ -374,16 +493,25 @@ pub fn pressed_in(downs: &[Vec2], r: Rect) -> bool {
     downs.iter().any(|&p| r.contains(p))
 }
 
-/// A note button with its key letter in the top-left corner (no keys on a touch screen); `lit` shows a held key.
+/// A note button, a piano key: ivory, with a rail in the colour of note `idx` (0 = Do) along the bottom, and its
+/// key letter in the top-left corner (no keys on a touch screen). `lit` (a held key), or a press, fills it with
+/// the note's colour.
 #[allow(clippy::too_many_arguments)]
-pub fn note_button(f: &Fonts, m: Mouse, downs: &[Vec2], r: Rect, name: &str, key: &str, lit: bool, fs: f32) -> bool {
+pub fn note_button(f: &Fonts, m: Mouse, downs: &[Vec2], r: Rect, idx: usize, name: &str, key: &str, lit: bool, fs: f32) -> bool {
     let hover = r.contains(m.pos);
-    let color = if lit || (hover && m.down) { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON };
-    draw_rectangle(r.x, r.y, r.w, r.h, color);
-    centered(&f.bold, name, r, fs, TEXT);
+    let rail = NOTE_COLORS[idx % 7];
+    let (top, bottom) = (r.h * 0.09, r.h * 0.2);
+    rounded_rect_corners(r, [top, top, bottom, bottom], rail);
+    if lit || (hover && m.down) {
+        centered(&f.bold, name, r, fs, INK);
+    } else {
+        let body = Rect::new(r.x, r.y, r.w, r.h - r.h * 0.1);
+        rounded_rect_corners(body, [top, top, bottom * 0.5, bottom * 0.5], if hover { KEY_HOVER } else { KEY });
+        centered(&f.bold, name, body, fs, INK);
+    }
     if !platform::touch() {
         let ks = fs * 0.45;
-        text(&f.regular, key, r.x + ks * 0.5, r.y + ks * 0.9, ks, TEXT_DIM);
+        text(&f.regular, key, r.x + ks * 0.7, r.y + ks * 0.95, ks, if lit || (hover && m.down) { INK } else { KEY_HINT });
     }
     pressed_in(downs, r)
 }
@@ -391,8 +519,8 @@ pub fn note_button(f: &Fonts, m: Mouse, downs: &[Vec2], r: Rect, name: &str, key
 pub fn checkbox(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &mut bool, fs: f32) {
     let s = fs * 1.2;
     let b = Rect::new(r.x, r.y + (r.h - s) / 2.0, s, s);
-    draw_rectangle(b.x, b.y, b.w, b.h, BUTTON);
-    draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, TEXT_DIM);
+    rounded_rect(b, s * 0.3, BUTTON);
+    rounded_outline(b, s * 0.3, 2.0, TEXT_DIM);
     if *value {
         draw_line(b.x + s * 0.2, b.y + s * 0.5, b.x + s * 0.42, b.y + s * 0.75, s * 0.15, ACCENT);
         draw_line(b.x + s * 0.42, b.y + s * 0.75, b.x + s * 0.82, b.y + s * 0.22, s * 0.15, ACCENT);
@@ -454,6 +582,18 @@ mod slider_tests {
     }
 }
 
+/// A slider's track: a pill, filled in brass up to `kx`.
+fn pill_track(track: Rect, kx: f32) {
+    rounded_rect(track, R_PILL, BUTTON);
+    rounded_rect(Rect::new(track.x, track.y, (kx - track.x).max(track.h), track.h), R_PILL, ACCENT);
+}
+
+/// A slider's knob: a brass ring round a dark centre.
+fn knob_at(x: f32, y: f32, knob: f32) {
+    draw_circle(x, y, knob, ACCENT);
+    draw_circle(x, y, knob * 0.62, BG);
+}
+
 /// Label and value above a thin track with a knob, end labels below. Follows the mouse while the button is
 /// down and the press started on the track.
 #[allow(clippy::too_many_arguments)]
@@ -470,9 +610,8 @@ pub fn slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, ends: (&st
     let kx = track.x + track.w * frac;
     text(&f.regular, label, r.x, r.y + fs * 0.6, fs, TEXT);
     text_right(&f.bold, value, r.right(), r.y + fs * 0.6, fs, ACCENT);
-    draw_rectangle(track.x, track.y, track.w, track.h, BUTTON);
-    draw_rectangle(track.x, track.y, kx - track.x, track.h, ACCENT);
-    draw_circle(kx, cy, knob, TEXT);
+    pill_track(track, kx);
+    knob_at(kx, cy, knob);
     let ey = r.y + r.h - small * 0.6;
     text(&f.regular, ends.0, r.x, ey, small, TEXT_DIM);
     text_right(&f.regular, ends.1, r.right(), ey, small, TEXT_DIM);
@@ -490,9 +629,8 @@ pub fn mini_slider(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &str, steps
     let frac = if steps > 1 { (*index).min(steps - 1) as f32 / (steps - 1) as f32 } else { 0.0 };
     let kx = track.x + track.w * frac;
     text(&f.regular, label, r.x, cy, fs, TEXT);
-    draw_rectangle(track.x, track.y, track.w, track.h, BUTTON);
-    draw_rectangle(track.x, track.y, kx - track.x, track.h, ACCENT);
-    draw_circle(kx, cy, knob, TEXT);
+    pill_track(track, kx);
+    knob_at(kx, cy, knob);
     text_right(&f.bold, value, r.right(), cy, fs, ACCENT);
 }
 
@@ -509,9 +647,14 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
     if m.released && let Some(i) = segment_at(r, n, m.pos) && segment_at(r, n, m.press) == Some(i) {
         *selected = i;
     }
-    for (i, (s, (glyph, label))) in cells(r, n, 4.0 * u).zip(items).enumerate() {
+    card(r, radius_of(r), SURFACE);
+    let pad = 5.0 * u;
+    let inner = Rect::new(r.x + pad, r.y + pad, (r.w - 2.0 * pad).max(0.0), (r.h - 2.0 * pad).max(0.0));
+    for (i, (s, (glyph, label))) in cells(inner, n, 4.0 * u).zip(items).enumerate() {
         let on = i == *selected;
-        draw_rectangle(s.x, s.y, s.w, s.h, if on { ACCENT } else if s.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
+        if on || s.contains(m.pos) {
+            rounded_rect(s, radius_of(s), if on { ACCENT } else { BUTTON_DOWN });
+        }
         let fg = if on { BG } else { TEXT };
         if glyph.is_empty() {
             centered(&f.bold, label, s, 18.0 * u, fg);
@@ -607,8 +750,8 @@ pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected
         let full = Rect::new(view.x, view.y + i as f32 * row_h - scroll.offset, view.w, row_h);
         let Some(r) = full.intersect(view).filter(|r| r.h > 0.5) else { continue };
         let on = i == selected;
-        draw_rectangle(r.x, r.y, r.w, r.h, a(if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON }));
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, a(BG));
+        let shown = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, (r.h - 2.0).max(0.0));
+        rounded_rect(shown, (6.0 * u).min(shown.h / 2.0), a(if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON }));
         if r.h > row_h / 2.0 {
             centered(&f.bold, label, full, 16.0 * u, if on { BG } else { TEXT });
         }
@@ -625,7 +768,7 @@ pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected
 /// A square button with a triangle pointing left or right; dim and inert when not `enabled`.
 pub fn arrow_button(m: Mouse, r: Rect, left: bool, enabled: bool, u: f32) -> bool {
     let hover = enabled && r.contains(m.pos);
-    draw_rectangle(r.x, r.y, r.w, r.h, if hover && m.down { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON });
+    rounded_rect(r, radius_of(r), if hover && m.down { BUTTON_DOWN } else if hover { BUTTON_HOVER } else { BUTTON });
     let (cx, cy, k) = (r.x + r.w / 2.0, r.y + r.h / 2.0, 7.0 * u * if left { -1.0 } else { 1.0 });
     let color = if enabled { TEXT } else { Color::new(TEXT_DIM.r, TEXT_DIM.g, TEXT_DIM.b, 0.35) };
     draw_triangle(vec2(cx + k, cy), vec2(cx - k, cy - 8.0 * u), vec2(cx - k, cy + 8.0 * u), color);
@@ -661,8 +804,7 @@ pub fn modal_box(bw: f32, bh: f32, pad: f32) -> Rect {
     draw_rectangle(0.0, 0.0, w, h, DIM);
     let bw = bw.min(w - 2.0 * pad);
     let b = Rect::new((w - bw) / 2.0, (h - bh) / 2.0, bw, bh);
-    draw_rectangle(b.x, b.y, b.w, b.h, SURFACE);
-    draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, BUTTON_DOWN);
+    card(b, pad, SURFACE);
     b
 }
 
@@ -675,7 +817,7 @@ pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32,
     let btn = vec2(140.0 * u, 52.0 * u);
     let b = modal_box(520.0 * u, title_h + content_h + btn.y + 2.0 * pad, pad);
     text(&f.bold, title, b.x + pad, b.y + title_h / 2.0, fs * 1.2, TEXT);
-    draw_line(b.x, b.y + title_h, b.x + b.w, b.y + title_h, 1.0, BUTTON_DOWN);
+    draw_line(b.x + 1.0, b.y + title_h, b.x + b.w - 1.0, b.y + title_h, 1.0, EDGE);
     let ok_r = Rect::new(b.x + b.w - pad - btn.x, b.y + b.h - pad - btn.y, btn.x, btn.y);
     button_accent(f, m, ok_r, ok, fs);
     let cancel_r = cancel.map(|label| {
@@ -690,6 +832,36 @@ pub fn dialog(f: &Fonts, m: Mouse, title: &str, content_h: f32, fs: f32, u: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_text_reads_on_every_note_colour() {
+        for (i, c) in NOTE_COLORS.iter().enumerate() {
+            assert!(contrast(INK, *c) >= 4.5, "note {i}: {}", contrast(INK, *c));
+        }
+    }
+
+    #[test]
+    fn rounded_points_stay_in_the_rectangle_and_cap_the_radius() {
+        let r = Rect::new(10.0, 20.0, 100.0, 40.0);
+        for radii in [[0.0; 4], [10.0; 4], [R_PILL; 4], [4.0, 30.0, 0.0, 99.0]] {
+            let pts = rounded_points(r, radii);
+            assert_eq!(pts.len(), 4 * (ARC_SEGS + 1));
+            assert!(pts.iter().all(|p| p.x >= r.x - 1e-3 && p.x <= r.right() + 1e-3 && p.y >= r.y - 1e-3 && p.y <= r.bottom() + 1e-3));
+        }
+        // A pill: the leftmost point is on the middle of the left side.
+        let pill = rounded_points(r, [R_PILL; 4]);
+        let left = pill.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        assert!((left - r.x).abs() < 1e-3);
+        assert!(pill.iter().all(|p| p.x > r.x + 1e-3 || (p.y - r.center().y).abs() < 1e-3));
+    }
+
+    #[test]
+    fn corners_are_independent() {
+        let pts = rounded_points(Rect::new(0.0, 0.0, 100.0, 100.0), [0.0, 0.0, 20.0, 0.0]);
+        // The top-left corner is square; the bottom-right one is cut.
+        assert!(pts.contains(&vec2(0.0, 0.0)));
+        assert!(!pts.iter().any(|p| (p.x - 100.0).abs() < 1e-3 && (p.y - 100.0).abs() < 1e-3));
+    }
 
     #[test]
     fn font_sizes_are_quantized() {
@@ -920,7 +1092,7 @@ mod tests {
     #[test]
     fn contrast_meets_aa() {
         for (fg, bg, min) in [(TEXT, BG, 4.5), (TEXT_DIM, BG, 4.5), (TEXT, BUTTON, 4.5), (INK, PAPER, 4.5), (RIGHT, PAPER, 4.5),
-                              (WRONG, PAPER, 4.5), (BG, ACCENT, 4.5), (STAFF_LINE, PAPER, 3.0), (ACCENT, BG, 3.0)] {
+                              (WRONG, PAPER, 4.5), (WRONG_ON_DARK, BG, 4.5), (TEXT_DIM, SURFACE, 4.5), (BG, ACCENT, 4.5), (STAFF_LINE, PAPER, 3.0), (ACCENT, BG, 3.0)] {
             assert!(contrast(fg, bg) >= min, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
         }
         assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);

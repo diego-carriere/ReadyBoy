@@ -538,7 +538,7 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, hist: &mut History, area:
     let mean = |a| [(a, ACCENT), (tr.legend_mean, SERIES_MEAN)];
     match preset {
         None => {
-            draw_rectangle(rects[0].x, rects[0].y, rects[0].w, rects[0].h, SURFACE);
+            card(rects[0], 20.0 * u, SURFACE);
             centered(&f.regular, tr.no_preset, rects[0], 18.0 * u, TEXT_DIM);
         }
         Some(x) => {
@@ -613,7 +613,7 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect, keep: &dyn F
         let y = list.y + i as f32 * row_h - *scroll;
         if i % 2 == 0 {
             let (top, bottom) = (y.max(list.y), (y + row_h).min(list.bottom()));
-            draw_rectangle(list.x, top, list.w, bottom - top, SURFACE);
+            rounded_rect(Rect::new(list.x, top, list.w, bottom - top), (8.0 * u).min((bottom - top) / 2.0), SURFACE);
         }
         // The list is not clipped: a row's text shows once the row is whole.
         if y < list.y || y + row_h > list.bottom() {
@@ -656,7 +656,7 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect, keep: &dyn F
     if content_h > list.h {
         let bar_h = list.h * list.h / content_h;
         let y = list.y + (list.h - bar_h) * *scroll / (content_h - list.h);
-        draw_rectangle(list.right() - 4.0 * u, y, 4.0 * u, bar_h, BUTTON_DOWN);
+        rounded_rect(Rect::new(list.right() - 4.0 * u, y, 4.0 * u, bar_h), R_PILL, BUTTON_DOWN);
     }
     if unavailable {
         centered(&f.regular, tr.history_unavailable, list, 22.0 * u, TEXT_DIM);
@@ -700,15 +700,14 @@ fn volume(db: &Db, key: &str) -> f32 {
     db.setting(key).unwrap_or(50).clamp(0, 100) as f32 / 100.0
 }
 
-/// The line on the paper above the staff: caption and value on the left and on the right, black; the right value
-/// turns red when `alarm`. The right value has room for `widest`, so its caption does not jump.
+/// The line above the staff: caption and value on the left and on the right; the right value turns red when
+/// `alarm`. The right value has room for `widest`, so its caption does not jump.
 fn header(f: &Fonts, r: Rect, left: (&str, &str), right: (&str, &str), widest: &str, alarm: bool, u: f32) {
-    draw_rectangle(r.x, r.y, r.w, r.h, PAPER);
     let (small, big, y, pad, gap) = (16.0 * u, 26.0 * u, r.y + r.h / 2.0, 12.0 * u, 10.0 * u);
-    text(&f.regular, left.0, r.x + pad, y, small, INK);
-    text(&f.bold, left.1, r.x + pad + text_width(&f.regular, left.0, small) + gap, y, big, INK);
-    text_right(&f.bold, right.1, r.right() - pad, y, big, if alarm { WRONG } else { INK });
-    text_right(&f.regular, right.0, r.right() - pad - text_width(&f.bold, widest, big) - gap, y, small, INK);
+    text(&f.regular, left.0, r.x + pad, y, small, TEXT_DIM);
+    text(&f.bold, left.1, r.x + pad + text_width(&f.regular, left.0, small) + gap, y, big, TEXT);
+    text_right(&f.bold, right.1, r.right() - pad, y, big, if alarm { WRONG_ON_DARK } else { TEXT });
+    text_right(&f.regular, right.0, r.right() - pad - text_width(&f.bold, widest, big) - gap, y, small, TEXT_DIM);
 }
 
 /// "Melodies: A, B, C" for the end panel: as many titles as `fits`, then an ellipsis; empty without titles.
@@ -842,7 +841,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
     let keyboard = remote.played.filter(|_| !g.stopped).map(|n| midi::answer(n, g.current_note(), db.flag_or("midi_octave", true)));
     for (k, (k_rect, name)) in cells(l.keys, 7, 8.0 * u).zip(SOLFEGE).enumerate() {
         let lit = !g.stopped && is_key_down(NOTE_KEYS[k]);
-        if !remote.piano && note_button(&a.fonts, m, downs, k_rect, name, KEY_LABELS[k], lit, 0.35 * k_rect.h.min(k_rect.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(&a.fonts, m, downs, k_rect, k, name, KEY_LABELS[k], lit, 0.35 * k_rect.h.min(k_rect.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }
@@ -903,7 +902,7 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
             Rect::new(l.keys.x, l.keys.y + k as f32 * bh + 4.0 * u, l.keys.w, (bh - 8.0 * u).max(0.0))
         };
         let lit = !done && is_key_down(NOTE_KEYS[k]);
-        if !remote.piano && note_button(f, m, downs, r, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
+        if !remote.piano && note_button(f, m, downs, r, k, name, KEY_LABELS[k], lit, 0.35 * r.h.min(r.w)) || key == Some(k) || voiced == Some(k) || keyboard == Some(k) {
             g.press(k);
         }
     }

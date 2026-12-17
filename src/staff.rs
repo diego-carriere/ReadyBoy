@@ -8,9 +8,25 @@ use crate::ui::*;
 
 pub const LINES: [f32; 5] = [35.0, 42.0, 49.0, 56.0, 63.0];
 const CLEF_W: f32 = 40.0;
-const GREY_NOTE: Color = Color::new(0.5, 0.5, 0.5, 1.0);
-// Darker than ACCENT so that the end notes show on the pale paper.
-const AMBER_EDGE: Color = Color::new(0.7, 0.42, 0.0, 1.0);
+/// How much of the colour of the current note tints the column behind it.
+const COLUMN_ALPHA: f32 = 0.22;
+
+/// Radius of the rounded paper, in pixels.
+fn paper_radius(ratio: f32) -> f32 {
+    (6.0 * ratio).max(12.0)
+}
+
+/// The column behind the current note `n`: its colour, see-through.
+fn column_color(n: u8) -> Color {
+    Color { a: COLUMN_ALPHA, ..NOTE_COLORS[note_name(n)] }
+}
+
+/// The same column over the paper, opaque: what a hollow head is filled with.
+fn column_on_paper(n: u8) -> Color {
+    let c = NOTE_COLORS[note_name(n)];
+    let mix = |p: f32, c: f32| p + (c - p) * COLUMN_ALPHA;
+    Color::new(mix(PAPER.r, c.r), mix(PAPER.g, c.g), mix(PAPER.b, c.b), 1.0)
+}
 /// Noto Music clef glyphs: size (em) and baseline, in units. The G curl wraps the 2nd line, the F dots frame the 4th.
 const CLEF_EM: f32 = 29.0;
 const CLEF_X: f32 = 7.0;
@@ -91,7 +107,7 @@ fn draw_note(s: &Staff, f: &Fonts, n: &VisNote, k: f32, base: f32, color: Color,
     }
     let (cx, cy, rx, ry) = (s.x(n.x + 5.5), s.y(hy), 5.5 * s.ratio, 4.0 * s.ratio);
     if n.dur == Dur::Half {
-        draw_ellipse(cx, cy, rx, ry, -20.0, if n.current { CURRENT } else { PAPER });
+        draw_ellipse(cx, cy, rx, ry, -20.0, if n.current { column_on_paper(n.n) } else { PAPER });
         draw_ellipse_lines(cx, cy, rx, ry, -20.0, (1.6 * s.ratio).max(1.5), color);
     } else {
         draw_ellipse(cx, cy, rx, ry, -20.0, color);
@@ -146,7 +162,8 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
     let both = g.settings.clef == 2;
     let staves = if both { 2 } else { 1 };
     let s = zone_staff(band, staves, ratio);
-    draw_rectangle(band.x, band.y, band.w, band.h, PAPER);
+    let rad = paper_radius(ratio);
+    rounded_rect(band, rad, PAPER);
     staff_lines(&s, staves, 0.0, band.w / ratio);
     for st in 0..staves {
         let b = 100.0 * st as f32;
@@ -160,12 +177,13 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
         })
         .collect();
     for &(n, _, base, _) in items.iter().filter(|it| it.0.current) {
-        draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, CURRENT);
+        draw_rectangle(s.x(n.x - 3.0), s.y(base + 100.0), 17.0 * ratio, 100.0 * ratio, column_color(n.n));
     }
     draw_notes(&s, f, &items);
     // Notes scroll in from beyond the right edge and pass under the clef.
     draw_rectangle(band.right(), band.y, screen_width() - band.right(), band.h, BG);
-    draw_rectangle(band.x, band.y, CLEF_W * ratio, band.h, PAPER);
+    corner_fillets(band, [0.0, rad, rad, 0.0], BG);
+    rounded_rect_corners(Rect::new(band.x, band.y, CLEF_W * ratio, band.h), [rad, 0.0, 0.0, rad], PAPER);
     staff_lines(&s, staves, 0.0, CLEF_W);
     draw_clef(&s, f, g.settings.clef, 0.0);
 }
@@ -176,7 +194,7 @@ pub fn draw_zone(f: &Fonts, g: &Game, notes: &[VisNote], band: Rect, ratio: f32)
 pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
     let (clef, pad) = (g.settings.clef, PAD * ratio);
     let (staves, lh) = (staves_of(clef), line_h(clef));
-    draw_rectangle(page.x - pad, page.y - pad, page.w + 2.0 * pad, page.h + 2.0 * pad, PAPER);
+    rounded_rect(Rect::new(page.x - pad, page.y - pad, page.w + 2.0 * pad, page.h + 2.0 * pad), paper_radius(ratio), PAPER);
     let s = Staff { x0: page.x, bottom: page.bottom(), ratio };
     let bars = g.bars();
     for line in 0..lines(bars, m) {
@@ -195,9 +213,9 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
             s.line((x, bottom), (x, top), 1.0, INK);
         }
     }
-    if g.cursor < g.total() {
+    if let Some(n) = g.current_note() {
         let (x, base) = note_pos(clef, m, bars, g.start(g.cursor));
-        draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, CURRENT);
+        draw_rectangle(s.x(x - 3.0), s.y(base + lh), 17.0 * ratio, lh * ratio, column_color(n));
     }
     let owned: Vec<(VisNote, f32, f32, Color)> = (0..g.total())
         .filter_map(|i| {
@@ -270,18 +288,23 @@ pub fn ambitus_head(band: Rect, s: &Settings, ratio: f32, high: bool) -> Vec2 {
     vec2(ambitus_x(band, ratio, i, count), head_px(&st, s.clef, n))
 }
 
-/// Every note from `low` to `high` as a rising scale on the clef's staff, the two ends in amber.
+/// Every note from `low` to `high` as a rising scale on the clef's staff, each in its own colour; the two ends are
+/// bigger and have a brass handle on the band's side.
 pub fn draw_ambitus(f: &Fonts, band: Rect, s: &Settings, ratio: f32) {
     let staves = staves_of(s.clef);
     let st = zone_staff(band, staves, ratio);
-    draw_rectangle(band.x, band.y, band.w, band.h, PAPER);
+    rounded_rect(band, paper_radius(ratio), PAPER);
     staff_lines(&st, staves, 0.0, band.w / ratio);
     draw_clef(&st, f, s.clef, 0.0);
     let count = usize::from(s.high.saturating_sub(s.low)) + 1;
     let (first, last) = (ambitus_x(band, ratio, 0, count), ambitus_x(band, ratio, count - 1, count));
     let (top, bottom) = (head_px(&st, s.clef, s.high), head_px(&st, s.clef, s.low));
     let pad = 12.0 * ratio;
-    draw_rectangle(first - pad, top - pad, last - first + 2.0 * pad, bottom - top + 2.0 * pad, CURRENT);
+    let range = Rect::new(first - pad, top - pad, last - first + 2.0 * pad, bottom - top + 2.0 * pad);
+    rounded_rect(range, pad, CURRENT);
+    let w = (3.0 * ratio).max(4.0);
+    rounded_rect(Rect::new(range.x, range.y, w, range.h), w / 2.0, ACCENT);
+    rounded_rect(Rect::new(range.right() - w, range.y, w, range.h), w / 2.0, ACCENT);
     for (i, n) in (s.low..=s.high).enumerate() {
         let (x, y) = (ambitus_x(band, ratio, i, count), head_px(&st, s.clef, n));
         let (k, staff) = placement(s.clef, n);
@@ -289,12 +312,11 @@ pub fn draw_ambitus(f: &Fonts, band: Rect, s: &Settings, ratio: f32) {
             let ly = st.y(100.0 * staff as f32 + p);
             draw_line(x - 9.0 * ratio, ly, x + 9.0 * ratio, ly, (0.9 * ratio).max(1.0), INK);
         }
-        if n == s.low || n == s.high {
-            draw_ellipse(x, y, 6.5 * ratio, 4.8 * ratio, -20.0, ACCENT);
-            draw_ellipse_lines(x, y, 6.5 * ratio, 4.8 * ratio, -20.0, (1.5 * ratio).max(1.5), AMBER_EDGE);
-        } else {
-            draw_ellipse(x, y, 5.5 * ratio, 4.0 * ratio, -20.0, GREY_NOTE);
-        }
+        let color = NOTE_COLORS[note_name(n)];
+        let end = n == s.low || n == s.high;
+        let (rx, ry, edge) = if end { (7.5, 5.6, 2.5) } else { (6.5, 4.8, 1.6) };
+        draw_ellipse(x, y, rx * ratio, ry * ratio, -20.0, color);
+        draw_ellipse_lines(x, y, rx * ratio, ry * ratio, -20.0, (edge * ratio).max(1.5), INK);
     }
 }
 

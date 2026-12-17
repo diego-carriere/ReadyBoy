@@ -62,6 +62,8 @@ The current port faithfully reproduces SolfaRead v1.2 (Android). This overhaul t
 
 ### Look ("hybrid" mockup)
 
+> Superseded on 2026-12-17 by `2026-12-17-rounded-ui-design.md`: the palette, the rounded shapes, the note colours and the header (now on the dark background, not on the paper) below are the old look. The fonts and the staff geometry still hold.
+
 The values below come from the mockups. They are **starting values**: the builder may adjust them for contrast (aim for at least WCAG AA for text).
 
 | Role | Value |

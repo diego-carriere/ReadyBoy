@@ -34,8 +34,7 @@ fn tooltip(f: &Fonts, r: Rect, at: Vec2, lines: &[String], u: f32) {
     let x = (at.x - w / 2.0).clamp(r.x, (r.right() - w).max(r.x));
     let above = at.y - h - 10.0 * u;
     let y = if above >= r.y { above } else { at.y + 10.0 * u }.min(r.bottom() - h).max(r.y);
-    draw_rectangle(x, y, w, h, BUTTON_DOWN);
-    draw_rectangle_lines(x, y, w, h, 1.0, TEXT_DIM);
+    card(Rect::new(x, y, w, h), 8.0 * u, BUTTON_DOWN);
     for (i, l) in lines.iter().enumerate() {
         text(&f.regular, l, x + pad, y + pad / 2.0 + (i as f32 + 0.5) * line_h, fs, if i == 0 { TEXT } else { TEXT_DIM });
     }
@@ -127,7 +126,7 @@ fn frame(f: &Fonts, r: Rect, title: &str, legend: &[(&str, Color)], u: f32) -> O
     if plot.w <= 20.0 * u || plot.h <= 20.0 * u {
         return None;
     }
-    draw_rectangle(r.x, r.y, r.w, r.h, SURFACE);
+    card(r, 20.0 * u, SURFACE);
     text(&f.bold, title, r.x + pad, r.y + 22.0 * u, 18.0 * u, TEXT);
     let mut x = r.right() - pad;
     for (label, color) in legend.iter().rev() {
