@@ -24,9 +24,8 @@ trap 'rm -rf "$OUT" "$PAGE"' EXIT
 # has a minimum window size, so every shot is 512x512 and the icon is cropped from its top-left corner (no resampling).
 render() {
     local n=$1
-    local cls=""; [ "$n" -le 16 ] && cls='class="small" '   # simplified at 16 px, see icon.svg
     { echo '<!DOCTYPE html><body style="margin:0">'
-      sed "s/<svg /<svg ${cls}style=\"width:${n}px;height:${n}px;display:block\" /" tools/icon/icon.svg; } > "$PAGE"
+      sed "s/<svg /<svg style=\"width:${n}px;height:${n}px;display:block\" /" tools/icon/icon.svg; } > "$PAGE"
     "$CHROME" --headless=new --disable-gpu --no-sandbox --force-device-scale-factor=1 \
         --default-background-color=00000000 --screenshot="$OUT/shot$n.png" --window-size=512,512 \
         "$(python3 -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve().as_uri())' "$PAGE")" >/dev/null 2>&1 \
@@ -49,7 +48,7 @@ out = sys.argv[1]
 def fail(msg):
     sys.exit(f"make_icon.sh: check failed: {msg}")
 
-AMBER = (0xFF, 0xBE, 0x46)
+BRASS = (0xE3, 0xB8, 0x5A)
 def near(c, ref, tol): return all(abs(a - b) <= tol for a, b in zip(c, ref))
 
 for n in (16, 32, 64):
@@ -58,15 +57,15 @@ for n in (16, 32, 64):
     data = open(path, "rb").read()
     if len(data) != n * n * 4: fail(f"icon{n}.rgba is {len(data)} bytes, expected {n * n * 4}")
     if data[3] != 0: fail(f"icon{n}.rgba corner pixel is not transparent")
-    # A mostly transparent pixel is on the outer edge of the amber ring or arms: it must be amber, not a dark fringe.
+    # A mostly transparent pixel is on the outer edge of the brass ring or arms: it must be brass, not a dark fringe.
     for i in range(0, len(data) if n > 16 else 0, 4):  # not at 16: the ring is about 1 px there, every edge pixel mixes in the disc
         r, g, b, a = data[i:i + 4]
-        if 64 <= a < 200 and not near((r, g, b), AMBER, 24):
-            fail(f"icon{n}.rgba has a non-amber edge pixel {(r, g, b, a)} at index {i // 4}")
+        if 64 <= a < 200 and not near((r, g, b), BRASS, 24):
+            fail(f"icon{n}.rgba has a non-brass edge pixel {(r, g, b, a)} at index {i // 4}")
 
-# Font check, on every render (each is its own Chrome run): the clef is the only light pixel (amber and the dark disc are
-# not), so a missing font leaves none and a fallback glyph leaves well under the least expected. Real counts: 8, 29, 141, 2573.
-for n, least in ((16, 5), (32, 20), (64, 100), (264, 1800)):
+# Font check, on every render (each is its own Chrome run): the clef is the only light pixel (brass and the dark disc are
+# not), so a missing font leaves none and a fallback glyph leaves well under the least expected. Real counts: 3, 21, 123, over 1500 (the clef alone, so a missing font leaves none).
+for n, least in ((16, 2), (32, 15), (64, 90), (264, 1500)):
     im = Image.open(f"{out}/{n}.png").convert("RGBA")
     light = sum(1 for y in range(n) for x in range(n) if im.getpixel((x, y))[3] == 255 and min(im.getpixel((x, y))[:3]) >= 150)
     if light < least: fail(f"only {light} light pixels in the {n} px render (at least {least} expected): the clef is missing")

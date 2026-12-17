@@ -1,45 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <!-- ReadyBoy app icon (docs/superpowers/specs/2026-12-15-app-icon-design.md). Rendered by tools/make_icon.sh;
-       the font path is relative to this file. Palette: BG #15171C, ACCENT #FFBE46, PAPER #FBF8F1. -->
+  <!-- ReadyBoy app icon (docs/superpowers/specs/2026-12-15-app-icon-design.md, look of 2026-12-17-rounded-ui-design.md).
+       Rendered by tools/make_icon.sh; the font path is relative to this file.
+       Palette: felt #0D2A21, card #153A2E, brass #E3B85A, ivory #F4EEDD. -->
   <style>
     @font-face { font-family: NM; src: url("../../assets/NotoMusic-Regular.ttf"); }
-    /* tools/make_icon.sh sets class="small" on the 16 px render: the hairline and ticks only turn the clef to mud there (the ring, arms and posts stay). */
-    .small .fine { display: none; }
   </style>
   <defs>
-    <!-- One arm pointing right, rotated for the other three. -->
-    <line id="outer" x1="100" y1="50" x2="89" y2="50" stroke="#FFBE46" stroke-width="5.5"/>
+    <!-- One arm pointing right, rotated for the other three; the round cap reaches the canvas edge. -->
+    <line id="outer" x1="84" y1="50" x2="97.5" y2="50" stroke="#E3B85A" stroke-width="5" stroke-linecap="round"/>
     <g id="post">
-      <line x1="86" y1="50" x2="72" y2="50" stroke="#15171C" stroke-width="5.2"/>
-      <line x1="86" y1="50" x2="72" y2="50" stroke="#FFBE46" stroke-width="3.4"/>
-    </g>
-    <line id="hair" x1="72" y1="50" x2="50" y2="50" stroke="#FFBE46" stroke-width="1.2"/>
-    <g id="ticks" stroke="#FFBE46" stroke-width="1.1">
-      <line x1="57" y1="47.8" x2="57" y2="52.2"/>
-      <line x1="63" y1="46.4" x2="63" y2="53.6"/>
-      <line x1="69" y1="47.8" x2="69" y2="52.2"/>
+      <line x1="80" y1="50" x2="66" y2="50" stroke="#0D2A21" stroke-width="6" stroke-linecap="round"/>
+      <line x1="80" y1="50" x2="66" y2="50" stroke="#E3B85A" stroke-width="3.6" stroke-linecap="round"/>
     </g>
   </defs>
 
   <use href="#outer"/><use href="#outer" transform="rotate(90 50 50)"/>
   <use href="#outer" transform="rotate(180 50 50)"/><use href="#outer" transform="rotate(270 50 50)"/>
 
-  <circle cx="50" cy="50" r="40" fill="#15171C" stroke="#FFBE46" stroke-width="7"/>
+  <circle cx="50" cy="50" r="36" fill="#153A2E" stroke="#E3B85A" stroke-width="6"/>
 
   <!-- 42.5 is the measured vertical centre of the glyph's box (baseline y = 70), so the clef is centred. -->
-  <text x="50" y="70" font-family="NM" font-size="60" text-anchor="middle" fill="#FBF8F1"
-        transform="translate(50 50) scale(.64) translate(-50 -42.5)">&#x1D11E;</text>
+  <text x="50" y="70" font-family="NM" font-size="60" text-anchor="middle" fill="#F4EEDD"
+        transform="translate(50 50) scale(.6) translate(-50 -42.5)">&#x1D11E;</text>
 
   <use href="#post"/><use href="#post" transform="rotate(90 50 50)"/>
   <use href="#post" transform="rotate(180 50 50)"/><use href="#post" transform="rotate(270 50 50)"/>
-
-  <!-- Opacity on the group, so the crossing at the centre does not double up. -->
-  <g class="fine" opacity="0.5">
-    <use href="#hair"/><use href="#hair" transform="rotate(90 50 50)"/>
-    <use href="#hair" transform="rotate(180 50 50)"/><use href="#hair" transform="rotate(270 50 50)"/>
-  </g>
-  <g class="fine" opacity="0.5">
-    <use href="#ticks"/><use href="#ticks" transform="rotate(90 50 50)"/>
-    <use href="#ticks" transform="rotate(180 50 50)"/><use href="#ticks" transform="rotate(270 50 50)"/>
-  </g>
 </svg>

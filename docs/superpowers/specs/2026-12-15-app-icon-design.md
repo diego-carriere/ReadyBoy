@@ -1,5 +1,7 @@
 # App icon: a treble clef in a sniper scope
 
+> Restyled on 2026-12-17 for the rounded look (`2026-12-17-rounded-ui-design.md`): same scope and clef, now felt `#0D2A21`/`#153A2E`, brass `#E3B85A` and ivory `#F4EEDD` with round caps; the hairline, the ticks and the 16 px simplification are gone, and the Android background is `#0D2A21`. Chosen among `2026-12-17-icon-options/` (variant 1a). The palette and measures below are the original ones.
+
 Date: 2026-12-15. Status: approved by the user and implemented (concept "W1"); the 16 px render drops the hairline and ticks only, the user's call after the independent review.
 
 ## Intent
