@@ -722,6 +722,8 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // One line of presets that scrolls smoothly (drag, wheel, floating arrows), and under it the actions on the selected preset.
     let (gap, bh) = (10.0 * u, block_h(u, compact));
     let strip = Rect::new(x0, fl.strip_y * u, cw, bh * u);
+    // Blocks scroll across the whole window width, not only the content's: the list's ends still rest on the content's edges.
+    let wide = Rect::new(0.0, strip.y, w, strip.h);
     // Each block is as wide as its text; `blocks` are their (left, right) in the list's own pixels.
     let blocks: Vec<(f32, f32)> = presets.iter().scan(0.0, |left, p| {
         let l = *left;
@@ -739,26 +741,26 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     st.shown = st.selected;
     // The arrows float over the list's ends, and only where it can still go.
     let ar = (18.0 * u).max(touch_min() / 2.0);
-    let arrow = |left: bool| Rect::new(if left { strip.x + 4.0 * u } else { strip.right() - 4.0 * u - 2.0 * ar }, strip.y + strip.h / 2.0 - ar, 2.0 * ar, 2.0 * ar);
+    let arrow = |left: bool| Rect::new(if left { (strip.x - 16.0 * u).max(4.0 * u) } else { (strip.right() + 16.0 * u).min(w - 4.0 * u) - 2.0 * ar }, strip.y + strip.h / 2.0 - ar, 2.0 * ar, 2.0 * ar);
     let shown = [true, false].map(|left| st.car.can_go(left, max).then(|| arrow(left)));
     let dt = get_frame_time().min(0.05);
-    if strip.contains(m.pos) {
+    if wide.contains(m.pos) {
         let (wx, wy) = mouse_wheel();
         st.car.wheel(wx + wy, &blocks, cw);
     }
     let on_arrow = |p: Vec2| shown.iter().flatten().any(|r| r.contains(p));
-    let over = strip.contains(m.press) && !on_arrow(m.press);
+    let over = wide.contains(m.press) && !on_arrow(m.press);
     // A drag along the list: blocks see no mouse during that gesture, its release included.
     let dragged = st.car.pointer(m, over, 8.0 * crate::platform::density(), dt, max);
     st.car.update(dt, &blocks, cw);
     // Blocks reach past the strip while they scroll: they see the mouse only inside it, and not under an arrow.
-    let bm = if dragged || !strip.contains(m.pos) || !strip.contains(m.press) || on_arrow(m.pos) || on_arrow(m.press) { Mouse::NONE } else { m };
+    let bm = if dragged || !wide.contains(m.pos) || !wide.contains(m.press) || on_arrow(m.pos) || on_arrow(m.press) { Mouse::NONE } else { m };
     if presets.is_empty() {
         centered(&f.regular, tr.no_preset, strip, 18.0 * u, TEXT_DIM);
     }
     for (i, p) in presets.iter().enumerate() {
         let r = Rect::new(strip.x + blocks[i].0 - st.car.x, strip.y, blocks[i].1 - blocks[i].0, strip.h);
-        if r.right() <= strip.x || r.x >= strip.right() {
+        if r.right() <= 0.0 || r.x >= w {
             continue;
         }
         if held && r.contains(m.press) && over && !dragged {
@@ -779,9 +781,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             }
         }
     }
-    // Clips the blocks to the strip (the screen is flat `BG`), then the arrows on top.
-    draw_rectangle(0.0, strip.y, strip.x, strip.h, BG);
-    draw_rectangle(strip.right(), strip.y, w - strip.right(), strip.h, BG);
+    // The arrows float over the blocks.
     for (left, r) in [true, false].into_iter().zip(shown) {
         if r.is_some_and(|r| float_arrow(m, r, left, u)) {
             st.car.step(left, &blocks, cw);
