@@ -208,12 +208,8 @@ fn block_h(u: f32) -> f32 {
     BLOCK_H.max(2.0 * crate::ui::touch_min() / u.max(1e-3))
 }
 
-/// How fast a flick loses speed (per second), how fast a glide closes in on its target, the slowest flick (px/s)
-/// that still coasts and the fastest.
-const COAST_FRICTION: f32 = 4.0;
+/// How fast a glide closes in on its target (the flick's constants are `ui::COAST_*`).
 const GLIDE_RATE: f32 = 14.0;
-const COAST_MIN: f32 = 40.0;
-const COAST_MAX: f32 = 5000.0;
 
 /// The preset list's position. `x` is how far, in pixels, the list is scrolled: the content's x at the view's left
 /// edge. The blocks (`(left, right)` in content pixels, as many as there are presets) are as wide as their text, so
@@ -609,7 +605,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // the screen stays where it is; the camera shows the part of the screen the scroll has reached.
     let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
     let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
-    let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density());
+    let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density(), get_frame_time());
     // What fits is spread over the height: the title row stays on top, GO and the best score at the bottom, and
     // the presets and settings are centred between them (a scrolled screen moves as one).
     let spare = if max_scroll > 0.0 { 0.0 } else { (h - content_h * u).max(0.0) };

@@ -467,7 +467,7 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
             if need > area.h {
                 let raw = Mouse::raw();
                 let feed = if menu_open || raw.pressed && !area.contains(raw.pos) { Mouse::NONE } else { raw };
-                let owned = st.progress.scroll.update(feed, need - area.h, 8.0 * platform::density());
+                let owned = st.progress.scroll.update(feed, need - area.h, 8.0 * platform::density(), get_frame_time());
                 offset = st.progress.scroll.offset;
                 set_view(offset, owned || menu_open);
                 let mut cam = Camera2D::from_display_rect(Rect::new(0.0, offset, w, h));
@@ -589,7 +589,7 @@ fn history_tab(a: &Assets, tr: &Tr, hist: &mut History, list: Rect) {
         hist.drag.offset = *scroll;
         let m = Mouse::raw();
         let inside = list.contains(m.pos) || hist.drag.dragging();
-        hist.drag.update(if inside { m } else { Mouse::NONE }, content_h - list.h, 8.0 * platform::density());
+        hist.drag.update(if inside { m } else { Mouse::NONE }, content_h - list.h, 8.0 * platform::density(), get_frame_time());
         *scroll = hist.drag.offset;
     }
     // Only the visible rows are measured and drawn.

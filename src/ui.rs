@@ -138,11 +138,19 @@ impl Mouse {
     }
 }
 
+/// How fast a flick loses speed (per second), the slowest flick (px/s) that still coasts and the fastest.
+pub const COAST_FRICTION: f32 = 4.0;
+pub const COAST_MIN: f32 = 40.0;
+pub const COAST_MAX: f32 = 5000.0;
+
 /// Drag-to-scroll for a screen taller than the window. A finger that moves more than `slop` pixels after going
-/// down scrolls it; widgets see no mouse during that gesture, its release included, so it never clicks.
+/// down scrolls it; widgets see no mouse during that gesture, its release included, so it never clicks. A lifted
+/// finger leaves the content coasting; a finger that catches it stops it and does not click.
 #[derive(Default)]
 pub struct Scroll {
     pub offset: f32,
+    /// Pixels per second, after a drag.
+    vel: f32,
     /// Where the finger went down (y) and the offset then.
     grab: Option<(f32, f32)>,
     dragging: bool,
@@ -154,20 +162,37 @@ impl Scroll {
         self.dragging
     }
 
-    /// `m` is the raw mouse; `max` how far the content can go. True while this frame belongs to a scroll gesture.
-    pub fn update(&mut self, m: Mouse, max: f32, slop: f32) -> bool {
+    /// `m` is the raw mouse; `max` how far the content can go; `dt` the frame's seconds. True while this frame
+    /// belongs to a scroll gesture.
+    pub fn update(&mut self, m: Mouse, max: f32, slop: f32, dt: f32) -> bool {
         let max = max.max(0.0);
         self.offset = self.offset.clamp(0.0, max);
+        if self.grab.is_none() && !m.pressed {
+            if self.vel.abs() >= COAST_MIN {
+                self.offset = (self.offset + self.vel * dt).clamp(0.0, max);
+                self.vel *= (-COAST_FRICTION * dt).exp();
+                if self.offset <= 0.0 || self.offset >= max {
+                    self.vel = 0.0;
+                }
+            } else {
+                self.vel = 0.0;
+            }
+        }
         if m.pressed {
             self.grab = Some((m.pos.y, self.offset));
-            self.dragging = false;
+            // A finger that stops a coasting list is already a scroll gesture: its release must not click.
+            self.dragging = self.vel != 0.0;
+            self.vel = 0.0;
         }
         let Some((y0, o0)) = self.grab else { return false };
         if m.down && max > 0.0 && (m.pos.y - y0).abs() > slop {
             self.dragging = true;
         }
         if self.dragging {
-            self.offset = (o0 + y0 - m.pos.y).clamp(0.0, max);
+            let o = (o0 + y0 - m.pos.y).clamp(0.0, max);
+            // Smoothed, so a pause before the lift does not keep the speed of the swipe that came first.
+            self.vel = (0.5 * self.vel + 0.5 * (o - self.offset) / dt.max(1e-3)).clamp(-COAST_MAX, COAST_MAX);
+            self.offset = o;
         }
         let owned = self.dragging;
         if !m.down {
@@ -709,36 +734,64 @@ mod tests {
     #[test]
     fn a_drag_scrolls_and_its_release_is_not_a_click() {
         let mut s = Scroll::default();
-        assert!(!s.update(mouse_at(500.0, true, true), 300.0, 10.0), "going down is not scrolling yet");
-        assert!(!s.update(mouse_at(495.0, false, true), 300.0, 10.0), "within the slop");
-        assert!(s.update(mouse_at(460.0, false, true), 300.0, 10.0));
+        assert!(!s.update(mouse_at(500.0, true, true), 300.0, 10.0, 0.016), "going down is not scrolling yet");
+        assert!(!s.update(mouse_at(495.0, false, true), 300.0, 10.0, 0.016), "within the slop");
+        assert!(s.update(mouse_at(460.0, false, true), 300.0, 10.0, 0.016));
         assert_eq!(s.offset, 40.0, "the content follows the finger");
-        assert!(s.update(mouse_at(400.0, false, true), 300.0, 10.0));
+        assert!(s.update(mouse_at(400.0, false, true), 300.0, 10.0, 0.016));
         assert_eq!(s.offset, 100.0);
-        assert!(s.update(mouse_at(400.0, false, false), 300.0, 10.0), "the release frame is still the gesture's");
-        assert!(!s.update(mouse_at(400.0, false, false), 300.0, 10.0));
-        assert_eq!(s.offset, 100.0, "and it stays");
+        assert!(s.update(mouse_at(400.0, false, false), 300.0, 10.0, 0.016), "the release frame is still the gesture's");
+        assert!(!s.update(mouse_at(400.0, false, false), 300.0, 10.0, 0.016));
+        assert!(s.offset >= 100.0, "and it coasts on, never back");
     }
 
     #[test]
     fn scrolling_stops_at_the_ends_and_never_starts_on_a_short_page() {
         let mut s = Scroll::default();
-        s.update(mouse_at(500.0, true, true), 50.0, 10.0);
-        s.update(mouse_at(100.0, false, true), 50.0, 10.0);
+        s.update(mouse_at(500.0, true, true), 50.0, 10.0, 0.016);
+        s.update(mouse_at(100.0, false, true), 50.0, 10.0, 0.016);
         assert_eq!(s.offset, 50.0);
-        s.update(mouse_at(100.0, false, false), 50.0, 10.0);
-        s.update(mouse_at(100.0, true, true), 50.0, 10.0);
-        s.update(mouse_at(900.0, false, true), 50.0, 10.0);
+        s.update(mouse_at(100.0, false, false), 50.0, 10.0, 0.016);
+        s.update(mouse_at(100.0, true, true), 50.0, 10.0, 0.016);
+        s.update(mouse_at(900.0, false, true), 50.0, 10.0, 0.016);
         assert_eq!(s.offset, 0.0);
         let mut short = Scroll::default();
-        short.update(mouse_at(500.0, true, true), 0.0, 10.0);
-        assert!(!short.update(mouse_at(100.0, false, true), 0.0, 10.0));
+        short.update(mouse_at(500.0, true, true), 0.0, 10.0, 0.016);
+        assert!(!short.update(mouse_at(100.0, false, true), 0.0, 10.0, 0.016));
+    }
+
+    #[test]
+    fn a_flick_coasts_and_a_finger_catches_it_without_clicking() {
+        let mut s = Scroll::default();
+        let (mut y, dt) = (800.0, 0.016);
+        s.update(mouse_at(y, true, true), 5000.0, 10.0, dt);
+        for _ in 0..5 {
+            y -= 16.0;
+            s.update(mouse_at(y, false, true), 5000.0, 10.0, dt);
+        }
+        s.update(mouse_at(y, false, false), 5000.0, 10.0, dt);
+        let lifted = s.offset;
+        s.update(Mouse::NONE, 5000.0, 10.0, dt);
+        assert!(s.offset > lifted, "it keeps going after the lift");
+        for _ in 0..600 {
+            s.update(Mouse::NONE, 5000.0, 10.0, dt);
+        }
+        let rest = s.offset;
+        s.update(Mouse::NONE, 5000.0, 10.0, dt);
+        assert_eq!(s.offset, rest, "and comes to rest");
+        s.update(mouse_at(y, false, false), 5000.0, 10.0, dt);
+        s.update(Mouse::NONE, 5000.0, 10.0, dt);
+        // A finger that lands on a coasting list owns the gesture, release included.
+        let mut c = Scroll { offset: 100.0, vel: 900.0, ..Scroll::default() };
+        c.update(mouse_at(500.0, true, true), 5000.0, 10.0, dt);
+        assert!(c.update(Mouse { released: true, ..mouse_at(500.0, false, false) }, 5000.0, 10.0, dt), "no click");
+        assert_eq!(c.vel, 0.0, "stopped");
     }
 
     #[test]
     fn a_tap_is_not_a_scroll() {
         let mut s = Scroll::default();
-        assert!(!s.update(Mouse { released: true, ..mouse_at(500.0, true, false) }, 300.0, 10.0), "down and up in one frame");
+        assert!(!s.update(Mouse { released: true, ..mouse_at(500.0, true, false) }, 300.0, 10.0, 0.016), "down and up in one frame");
         assert_eq!(s.offset, 0.0);
     }
 
