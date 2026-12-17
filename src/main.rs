@@ -26,7 +26,7 @@ use db::{Best, Db, GameRecord, HistoryRow};
 use game::{Answer, Game, PAGE, SOLFEGE, SPACING, START_X, Settings};
 use i18n::Tr;
 use page::PageGame;
-use charts::{NoteTexts, controls_layout, draw_bars, draw_lines, draw_note_bars, progress_rects, side_by_side, time_unit};
+use charts::{NOTES_WEIGHT, NoteTexts, controls_layout, draw_bars, draw_lines, draw_note_bars, progress_rects, row_weights, side_by_side, time_unit};
 use staff::{draw_page, draw_zone};
 use stats::{Metric, Progress, bucket_label, bucket_title, note_stats, range_label, series, time_played};
 use start::{Start, TEMPOS, start_screen, tempo_index};
@@ -338,13 +338,14 @@ fn mouse_enabled(stopped: bool, elapsed_ms: f64) -> bool {
     !stopped && elapsed_ms >= MOUSE_GRACE_MS
 }
 
-fn record(db: &Db, g: &Game, preset_id: Option<i64>, finished: bool) {
-    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms: (!finished).then(|| g.played_ms() as i64), preset_id });
+/// Saves a finished game: an abandoned one (Escape, a pause) is not kept.
+fn record(db: &Db, g: &Game, preset_id: Option<i64>) {
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished: true, answers: &g.answers, elapsed_ms: None, preset_id });
 }
 
-fn record_page(db: &Db, g: &PageGame, preset_id: Option<i64>, finished: bool, now_ms: f64) {
+fn record_page(db: &Db, g: &PageGame, preset_id: Option<i64>, now_ms: f64) {
     let elapsed_ms = Some(g.elapsed_ms(now_ms) as i64);
-    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished, answers: &g.answers, elapsed_ms, preset_id });
+    db.save_game(&GameRecord { started_at: g.started_at, settings: g.settings, score: g.score, finished: true, answers: &g.answers, elapsed_ms, preset_id });
 }
 
 #[derive(Debug, PartialEq)]
@@ -396,16 +397,16 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
     let level = r.preset.clone().unwrap_or_else(|| tr.custom.into());
     // Tunes are named in the game column, so two otherwise identical games (the records are separate) can be told apart.
     let level = if s.melody { format!("{} · {level}", tr.sources[1]) } else { level };
-    let mark = if !r.finished { tr.abandoned } else if r.record { tr.record_mark } else { "" };
+    let mark = if r.record { tr.record_mark } else { "" };
     if s.kind == PAGE {
         return [
             date,
             format!("{} · {} · {level}", tr.kinds[1], tr.clefs[s.clef.min(2)]),
             r.elapsed_ms.map_or("–".into(), |ms| time_label(ms as f64)),
-            match (r.finished, s.melody) {
-                (false, _) => "–".into(),
-                (true, true) => format!("{}/{}", r.score, r.total), // a melody page ends on a tune: its length varies
-                (true, false) => format!("{}/{}", r.score, page::total(s.clef)),
+            if s.melody {
+                format!("{}/{}", r.score, r.total) // a melody page ends on a tune: its length varies
+            } else {
+                format!("{}/{}", r.score, page::total(s.clef))
             },
             mark.into(),
         ];
@@ -414,7 +415,7 @@ fn history_columns(tr: &Tr, r: &HistoryRow) -> [String; 5] {
         date,
         format!("{} · {level}", tr.clefs[s.clef.min(2)]),
         duration_label(s.duration_ms),
-        score_or_dash(r.finished.then_some(r.score)),
+        r.score.to_string(),
         mark.into(),
     ]
 }
@@ -444,7 +445,7 @@ fn stats_screen(a: &Assets, tr: &Tr, st: &mut Stats) -> Option<Screen> {
     // Decided once, at the start of the frame: the click or Escape that closes the list does nothing else.
     let menu_open = st.progress.menu;
     // The charts keep a least height and the history a fixed one: the page scrolls (wheel, or a drag on touch) when they do not fit.
-    let need = if st.progress.data.is_some() { charts::content_h(area, progress_rows(&st.progress, area, u), u) + 16.0 * u + HISTORY_H * u } else { 0.0 };
+    let need = if st.progress.data.is_some() { charts::content_h(area, &row_weights(&progress_weights(&st.progress), side_by_side(area, u) && st.progress.preset().is_some()), u) + 16.0 * u + HISTORY_H * u } else { 0.0 };
     let tall = Rect { h: area.h.max(need), ..area };
     let mut offset = 0.0;
     if need > area.h {
@@ -501,10 +502,15 @@ fn progress_charts(p: &Progress) -> usize {
     }
 }
 
-/// The rows the charts take: the Notes chart and the time played share one when the width allows.
-fn progress_rows(p: &Progress, area: Rect, u: f32) -> usize {
+/// The height of each chart relative to the least one: the Notes chart (the one before the time played, when
+/// there is a preset) is taller.
+fn progress_weights(p: &Progress) -> Vec<f32> {
     let n = progress_charts(p);
-    if side_by_side(area, u) && p.preset().is_some() { n.saturating_sub(1) } else { n }
+    let mut weights = vec![1.0; n];
+    if p.preset().is_some() && n >= 2 {
+        weights[n - 2] = NOTES_WEIGHT;
+    }
+    weights
 }
 
 /// The Progress page: controls, then the score chart(s) of the chosen preset, the time played by every game and
@@ -535,11 +541,12 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, hist: &mut History, area:
     centered(&f.bold, &range_label(&w, &tr.months), c.range, 16.0 * u, TEXT);
     let x_labels: Vec<String> = (0..w.buckets.len()).map(|i| bucket_label(&w, i, &tr.months)).collect();
     let x_tips: Vec<String> = (0..w.buckets.len()).map(|i| bucket_title(&w, i, &tr.months)).collect();
+    let mut metric = p.note_metric;
     let preset = p.preset();
     let page = preset.is_some_and(|x| x.settings.kind == PAGE);
     let list = history_rect(area, u);
     let below = Rect::new(area.x, c.bottom + 16.0 * u, area.w, (list.y - 16.0 * u - c.bottom - 16.0 * u).max(0.0));
-    let rects = progress_rects(below, progress_charts(p), side_by_side(area, u) && preset.is_some(), u);
+    let rects = progress_rects(below, &progress_weights(p), side_by_side(area, u) && preset.is_some(), u);
     let mean = |a| [(a, ACCENT), (tr.legend_mean, SERIES_MEAN)];
     match preset {
         None => {
@@ -554,25 +561,19 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, hist: &mut History, area:
                 let s = series(&data.games, x.id, &w, Metric::Time);
                 draw_lines(f, m, rects[1], tr.time_title, mean(tr.legend_best), &s, &x_labels, &x_tips, 1000.0, &|v| chrono_label(v * 1000.0), tr.no_games, u);
             }
-            let texts = NoteTexts {
-                title: tr.notes_title,
-                mean_time: tr.legend_mean_time,
-                errors: tr.legend_errors,
-                best: tr.legend_best,
-                worst: tr.legend_worst,
-                empty: tr.no_games,
-                notes: SOLFEGE,
-            };
-            draw_note_bars(f, m, rects[rects.len() - 2], &texts, &note_stats(&data.games, x.id, &w), u);
+            let texts = NoteTexts { title: tr.notes_title, metrics: tr.note_metrics, best: tr.legend_best, worst: tr.legend_worst, empty: tr.no_games };
+            draw_note_bars(f, m, rects[rects.len() - 2], &texts, &note_stats(&data.games, x.id, &w), &mut metric, u);
         }
     }
-    let played: Vec<f64> = time_played(&data.games, &w).into_iter().map(|ms| ms as f64).collect();
-    let unit_ms = time_unit(played.iter().copied().fold(0.0, f64::max));
+    let played: Vec<[f64; 3]> = time_played(&data.games, &w).into_iter().map(|ms| ms.map(|v| v as f64)).collect();
+    let unit_ms = time_unit(played.iter().map(|v| v.iter().sum::<f64>()).fold(0.0, f64::max));
     let label = |v: f64| if unit_ms < 3_600_000.0 { format!("{} min", round1(v)) } else { format!("{} h", round1(v)) };
-    draw_bars(f, m, rects[rects.len() - 1], tr.time_played, &played, &x_labels, &x_tips, unit_ms, &label, tr.no_games, u);
+    let clefs = [(tr.clefs_short[0], SERIES_MEAN), (tr.clefs_short[1], SERIES_TIME), (tr.clefs_short[2], ACCENT)];
+    draw_bars(f, m, rects[rects.len() - 1], tr.time_played, clefs, tr.total, &played, &x_labels, &x_tips, unit_ms, &label, tr.no_games, u);
     let (first, last) = (w.buckets.first().map_or(i64::MIN, |b| b.first), w.buckets.last().map_or(i64::MAX, |b| b.last));
     let id = preset.map(|x| x.id);
     history_tab(a, tr, hist, list, &|r| r.preset_id == id && (first..=last).contains(&r.epoch_day), m, shift);
+    p.note_metric = metric;
 }
 
 /// The open preset list, drawn last so it covers the charts.
@@ -780,29 +781,15 @@ fn end_panel(f: &Fonts, tr: &Tr, u: f32, big: &str, title: EndTitle, detail: &st
     (home || platform::escape_pressed()).then_some(false)
 }
 
-/// A game (stream or page) is running: the microphone listens and the metronome ticks only then.
-/// The app was paused during a game: it is abandoned like Escape does (saved only with answers). Pausing is not a
+/// The app was paused during a game: it is abandoned like Escape does (not saved). Pausing is not a
 /// frame: the game clock would have run on, a stream game would end by itself and a page chronometer would count it.
-fn abandon_on_pause(db: &Db, screen: &mut Screen, paused: bool) {
-    if !paused {
-        return;
+fn abandon_on_pause(screen: &mut Screen, paused: bool) {
+    if paused && listens(screen) {
+        *screen = Screen::Start;
     }
-    match screen {
-        Screen::Game(g, preset) if !g.stopped => {
-            if !g.answers.is_empty() {
-                record(db, g, *preset, false);
-            }
-        }
-        Screen::Page(g, preset) if !g.finished() => {
-            if !g.answers.is_empty() {
-                record_page(db, g, *preset, false, now_ms());
-            }
-        }
-        _ => return,
-    }
-    *screen = Screen::Start;
 }
 
+/// A game (stream or page) is running: the microphone listens and the metronome ticks only then.
 fn listens(screen: &Screen) -> bool {
     match screen {
         Screen::Game(g, _) => !g.stopped,
@@ -822,9 +809,6 @@ struct Remote {
 
 fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i64>, remote: Remote, downs: &[Vec2]) -> Option<Screen> {
     if platform::escape_pressed() && !g.stopped {
-        if !g.answers.is_empty() {
-            record(db, g, preset, false);
-        }
         return Some(Screen::Start);
     }
     if let Some((right, n)) = g.apply_key()
@@ -840,7 +824,7 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
     }
     let (notes, pos) = g.visible(view_w(&l));
     if g.tick(pos, now_ms()) {
-        record(db, g, preset, true);
+        record(db, g, preset);
     }
     let u = unit(w, h, PLAY_MIN_W);
     let remaining = g.settings.duration_ms as f64 - g.elapsed_ms();
@@ -872,21 +856,15 @@ fn game_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut Game, preset: Option<i6
 /// Same frame order as `game_screen`: the answer remembered from the last frame, drawing, then the note buttons.
 fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Option<i64>, remote: Remote, downs: &[Vec2]) -> Option<Screen> {
     let now = now_ms();
-    let quit = |g: &PageGame| {
-        if !g.answers.is_empty() {
-            record_page(db, g, preset, false, now);
-        }
-        Some(Screen::Start)
-    };
     if platform::escape_pressed() && !g.finished() {
-        return quit(g);
+        return Some(Screen::Start);
     }
     if let Some((right, n)) = g.apply_key(now) {
         if let Some(i) = sound_to_play(right, n, db.flag("mute"), db.flag("mute_duck")) {
             a.play(i);
         }
         if g.finished() {
-            record_page(db, g, preset, true, now);
+            record_page(db, g, preset, now);
         }
     }
     let (w, h) = (screen_width(), screen_height());
@@ -1015,7 +993,7 @@ async fn main() {
         let size = vec2(screen_width(), screen_height());
         draw_rectangle(0.0, 0.0, size.x, size.y, BG);
         let downs = pointers.downs(Mouse::now());
-        abandon_on_pause(&db, &mut screen, pointers.minimized());
+        abandon_on_pause(&mut screen, pointers.minimized());
         let next = match &mut screen {
             Screen::Start => start_screen(&a.fonts, tr, &db, &mut start, voice.as_ref().map(Voice::state)),
             Screen::Stats(st) => stats_screen(&a, tr, st),
@@ -1198,19 +1176,18 @@ mod tests {
 
     #[test]
     fn a_pause_abandons_a_running_game_only() {
-        let db = Db::disabled();
         let game = || Screen::Game(Box::new(Game::new(Settings::default(), None, 1000.0, 0.0, 0)), None);
         let page = || Screen::Page(Box::new(PageGame::new(Settings::default(), None, 0.0, 0)), None);
         for mut s in [game(), page()] {
-            abandon_on_pause(&db, &mut s, false);
+            abandon_on_pause(&mut s, false);
             assert!(listens(&s), "no pause, no change");
-            abandon_on_pause(&db, &mut s, true);
+            abandon_on_pause(&mut s, true);
             assert!(matches!(s, Screen::Start));
         }
         let mut done = Box::new(PageGame::new(Settings::default(), None, 0.0, 0));
         done.cursor = done.total();
         let mut s = Screen::Page(done, None);
-        abandon_on_pause(&db, &mut s, true);
+        abandon_on_pause(&mut s, true);
         assert!(matches!(s, Screen::Page(..)), "a finished page keeps its end panel");
     }
 
@@ -1313,8 +1290,8 @@ mod tests {
                                score: 48, finished: true, elapsed_ms: None, record: true, preset: Some("easy G".into()) };
         assert_eq!(history_columns(&i18n::EN, &row), ["Nov 30 21:42", "G clef · easy G", "2 min", "48", "★ best"].map(String::from));
         let custom = HistoryRow { epoch_day: 0, preset_id: None, settings: Settings { clef: 2, low: 1, high: 30, duration_ms: 90_000, ..Settings::default() },
-                                  finished: false, record: false, time: row.time.clone(), preset: None, ..row };
-        assert_eq!(history_columns(&i18n::EN, &custom)[1..], ["G and F clefs · custom", "1 min 30", "–", "abandoned"].map(String::from));
+                                  record: false, time: row.time.clone(), preset: None, ..row };
+        assert_eq!(history_columns(&i18n::EN, &custom)[1..], ["G and F clefs · custom", "1 min 30", "48", ""].map(String::from));
         let page = HistoryRow { epoch_day: 0, preset_id: None, settings: Settings { kind: game::PAGE, ..Settings::default().with_clef(2) }, elapsed_ms: Some(185_400), score: 71,
                                 preset: Some("easy G+F".into()), ..row };
         assert_eq!(history_columns(&i18n::EN, &page)[1..], ["Page · G and F clefs · easy G+F", "3:05.4", "71/80", "★ best"].map(String::from));

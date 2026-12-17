@@ -1,4 +1,4 @@
-//! SQLite storage: settings, finished or abandoned games and their answers.
+//! SQLite storage: settings, finished games and their answers.
 //! Any failure disables saving and is reported on stderr; the game stays playable.
 
 use std::cell::{Cell, RefCell};
@@ -11,7 +11,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::game::{Answer, Settings};
-use crate::stats::{StatsData, StatsGame};
+use crate::stats::{NOTES, StatsData, StatsGame, Tally};
 
 pub const HISTORY_LIMIT: usize = 500;
 pub const MAX_PRESETS: usize = 16;
@@ -101,6 +101,12 @@ const MIGRATE_V5: &str = "
     DROP INDEX games_by_settings;
     CREATE INDEX games_by_settings ON games (finished, preset_id, kind, clef, low, high, interval, half, eighth, melody, duration_ms, max_speed, score);
     PRAGMA user_version = 5;";
+
+/// Schema 6: abandoned games are no longer saved, and the ones already saved go.
+const MIGRATE_V6: &str = "
+    DELETE FROM answers WHERE game_id IN (SELECT id FROM games WHERE finished = 0);
+    DELETE FROM games WHERE finished = 0;
+    PRAGMA user_version = 6;";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
@@ -231,11 +237,11 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.busy_timeout(Duration::from_millis(1000))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => tx.execute_batch(&[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5].concat())?,
-        1 => tx.execute_batch(&[MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5].concat())?,
-        2 => tx.execute_batch(&[MIGRATE_V3, MIGRATE_V4, MIGRATE_V5].concat())?,
+        0 => tx.execute_batch(&[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6].concat())?,
+        1 => tx.execute_batch(&[MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6].concat())?,
+        2 => tx.execute_batch(&[MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6].concat())?,
         3 => {
-            tx.execute_batch(&[MIGRATE_V4, MIGRATE_V5].concat())?;
+            tx.execute_batch(&[MIGRATE_V4, MIGRATE_V5, MIGRATE_V6].concat())?;
             // The nine presets of schema 3 get their shares, found by name (the player may have changed their notes);
             // the experts are new.
             for p in &DEFAULT_PRESETS[..OLD_PRESETS] {
@@ -247,10 +253,14 @@ fn init(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
             return Ok(tx.commit()?);
         }
         4 => {
-            tx.execute_batch(MIGRATE_V5)?;
+            tx.execute_batch(&[MIGRATE_V5, MIGRATE_V6].concat())?;
             return Ok(tx.commit()?);
         }
-        5 => return Ok(tx.commit()?),
+        5 => {
+            tx.execute_batch(MIGRATE_V6)?;
+            return Ok(tx.commit()?);
+        }
+        6 => return Ok(tx.commit()?),
         v => return Err(format!("schema version {v} is newer than this game").into()),
     }
     for p in default_presets() {
@@ -444,7 +454,7 @@ impl Db {
     /// days since 1970-01-01. `None` when the database is unavailable.
     pub fn stats_data(&self) -> Option<StatsData> {
         let q = "SELECT CAST(strftime('%s', date(started_at, 'unixepoch', 'localtime')) AS INTEGER) / 86400,
-                    preset_id, kind, score, finished, elapsed_ms, duration_ms, id
+                    preset_id, kind, score, finished, elapsed_ms, duration_ms, id, clef
                  FROM games WHERE date(started_at, 'unixepoch', 'localtime') IS NOT NULL ORDER BY started_at, id";
         let conn = self.conn.as_ref()?;
         let read = || -> rusqlite::Result<StatsData> {
@@ -463,11 +473,12 @@ impl Db {
                         finished: int(4)? == Some(1),
                         elapsed_ms: int(5)?,
                         duration_ms: int(6)?.unwrap_or(0),
-                        notes: Default::default(),
+                        clef: narrow(int(8)?, 0, 2, 0) as usize,
+                        notes: [Tally::default(); NOTES],
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // A never-answered note is no row: `seen` counts every answer, wrong ones and misses alike.
+            // A never-answered note is no row: `seen` counts every answer, wrong ones and misses alike. Per pitch.
             let index: HashMap<i64, usize> = ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
             let mut per_note = conn.prepare(
                 "SELECT game_id, note, COUNT(*), SUM(correct = 0), SUM(response_ms), COUNT(response_ms) FROM answers GROUP BY game_id, note",
@@ -475,8 +486,8 @@ impl Db {
             let mut rows = per_note.query([])?;
             while let Some(r) = rows.next()? {
                 let int = |i| r.get::<_, Value>(i).map(int);
-                let (Some(i), Some(note)) = (int(0)?.and_then(|id| index.get(&id).copied()), int(1)?.filter(|n| (0..=32).contains(n))) else { continue };
-                let t = &mut games[i].notes[crate::game::note_name(note as u8)];
+                let (Some(i), Some(note)) = (int(0)?.and_then(|id| index.get(&id).copied()), int(1)?.filter(|n| (0..NOTES as i64).contains(n))) else { continue };
+                let t = &mut games[i].notes[note as usize];
                 let to_u32 = |v: Option<i64>| u32::try_from(v.unwrap_or(0)).unwrap_or(0);
                 t.seen += to_u32(int(2)?);
                 t.wrong += to_u32(int(3)?);
@@ -529,7 +540,7 @@ impl Db {
         }
     }
 
-    /// Games of the preset, finished or abandoned; 0 with saving disabled, `None` when the count fails (the caller
+    /// Games of the preset; 0 with saving disabled, `None` when the count fails (the caller
     /// must then not take it for 0: "set" would delete games unconfirmed).
     pub fn preset_games(&self, id: i64) -> Option<i64> {
         let count = |c: &Connection| c.query_row("SELECT COUNT(*) FROM games WHERE preset_id = ?1", [id], |r| r.get(0));
@@ -610,9 +621,9 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_is_version_5() {
+    fn fresh_db_is_version_6() {
         let db = memory();
-        assert_eq!(version(&db), 5);
+        assert_eq!(version(&db), 6);
         let presets = db.presets();
         assert_eq!(presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), DEFAULT_PRESETS.map(|p| p.0));
         assert_eq!(presets[0].settings, Settings::default());
@@ -638,7 +649,7 @@ mod tests {
     fn migration_from_v2_drops_games() {
         let p = old_db("v2", &[SCHEMA_V1, MIGRATE_V2]);
         let db = Db::open_at(&p);
-        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (5, 12, 0, 0));
+        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (6, 12, 0, 0));
         assert!(db.history(10).unwrap().is_empty());
         drop(db);
         assert_eq!(Db::open_at(&p).presets().len(), 12); // a second open does not migrate again
@@ -649,7 +660,7 @@ mod tests {
     fn migration_from_v1_drops_games() {
         let p = old_db("v1", &[SCHEMA_V1]);
         let db = Db::open_at(&p);
-        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (5, 12, 0, 0));
+        assert_eq!((version(&db), db.presets().len(), count(&db, "games"), count(&db, "answers")), (6, 12, 0, 0));
         cleanup(&p);
     }
 
@@ -695,24 +706,24 @@ mod tests {
         db.save_game(&GameRecord { elapsed_ms: Some(30_000), preset_id: Some(2), ..rec(noon + 120, s, 3, false) });
         let d = db.stats_data().unwrap();
         assert!(d.today > 20_000);
-        let g = |preset, score, finished, elapsed_ms| StatsGame { day: 10, preset, kind: 0, score, finished, elapsed_ms, duration_ms: 120_000, notes: Default::default() };
+        let g = |preset, score, finished, elapsed_ms| StatsGame { day: 10, preset, kind: 0, score, finished, elapsed_ms, duration_ms: 120_000, clef: 0, notes: [Tally::default(); NOTES] };
         assert_eq!(d.games, [g(Some(1), 40, true, None), g(None, 7, true, None), g(Some(2), 3, false, Some(30_000))]);
         assert!(Db::disabled().stats_data().is_none());
     }
 
     #[test]
-    fn stats_data_tallies_answers_per_note_name() {
+    fn stats_data_tallies_answers_per_pitch() {
         let db = memory();
         let a = |note, key, correct, response_ms| Answer { note, key, correct, response_ms };
-        // Do in two octaves (notes 2 and 9), one Re answered wrong, one Do missed.
+        // Do in two octaves (notes 2 and 9, kept apart), one Re answered wrong, one Do missed.
         let answers = [a(2, Some(0), true, Some(800)), a(9, Some(0), true, Some(1200)), a(3, Some(0), false, Some(500)), a(2, None, false, None)];
         db.save_game(&GameRecord { answers: &answers, ..played(86_400 * 10 + 43_200, Settings::default(), 2, Some(1)) });
         db.save_game(&played(86_400 * 10 + 43_300, Settings::default(), 0, Some(1)));
         let d = db.stats_data().unwrap();
-        assert_eq!(d.games[0].notes[0], Tally { seen: 3, wrong: 1, ms_sum: 2000, ms_n: 2 });
-        assert_eq!(d.games[0].notes[1], Tally { seen: 1, wrong: 1, ms_sum: 500, ms_n: 1 });
-        assert!(d.games[0].notes[2..].iter().all(|t| *t == Tally::default()));
-        assert_eq!(d.games[1].notes, [Tally::default(); 7]);
+        let n = &d.games[0].notes;
+        assert_eq!((n[2], n[9], n[3]), (Tally { seen: 2, wrong: 1, ms_sum: 800, ms_n: 1 }, Tally { seen: 1, wrong: 0, ms_sum: 1200, ms_n: 1 }, Tally { seen: 1, wrong: 1, ms_sum: 500, ms_n: 1 }));
+        assert!(n.iter().enumerate().all(|(i, t)| [2, 3, 9].contains(&i) || *t == Tally::default()));
+        assert_eq!(d.games[1].notes, [Tally::default(); NOTES]);
     }
 
     #[test]
@@ -1062,12 +1073,25 @@ mod tests {
         c.execute("UPDATE games SET preset_id = 1", []).unwrap();
         drop(c);
         let db = Db::open_at(&p);
-        assert_eq!((version(&db), count(&db, "games"), count(&db, "answers")), (5, 1, 1));
+        assert_eq!((version(&db), count(&db, "games"), count(&db, "answers")), (6, 1, 1));
         assert!(db.presets().iter().all(|x| !x.settings.melody));
         let rows = db.history(10).unwrap();
         assert_eq!((rows.len(), rows[0].settings.melody, rows[0].score), (1, false, 37));
         drop(db);
-        assert_eq!(version(&Db::open_at(&p)), 5); // a second open does not migrate again
+        assert_eq!(version(&Db::open_at(&p)), 6); // a second open does not migrate again
+        cleanup(&p);
+    }
+
+    #[test]
+    fn upgrade_from_v5_drops_abandoned_games() {
+        let p = old_db("v5", &[SCHEMA_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5]);
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute("INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished) VALUES (6, 0, 16, 22, 2, 120000, 240, 9, 0)", []).unwrap();
+        c.execute("INSERT INTO answers VALUES (2, 0, 16, 0, 1, 800)", []).unwrap();
+        drop(c);
+        let db = Db::open_at(&p);
+        assert_eq!((version(&db), count(&db, "games"), count(&db, "answers")), (6, 1, 1));
+        assert!(db.history(10).unwrap().iter().all(|r| r.finished));
         cleanup(&p);
     }
 
@@ -1088,7 +1112,7 @@ mod tests {
         c.execute("INSERT INTO games (started_at, clef, low, high, interval, duration_ms, max_speed, score, finished, preset_id) VALUES (5, 0, 16, 22, 2, 120000, 240, 37, 1, 1)", []).unwrap();
         drop(c);
         let db = Db::open_at(&p);
-        assert_eq!(version(&db), 5);
+        assert_eq!(version(&db), 6);
         let shares: Vec<(String, u8, u8)> = db.presets().into_iter().map(|p| (p.name, p.settings.half, p.settings.eighth)).collect();
         let want = |n: &str, h, e| (n.to_string(), h, e);
         assert_eq!(shares[0], want("easy G", 40, 0));
@@ -1149,7 +1173,7 @@ mod tests {
     #[test]
     fn newer_schema_disables_saving() {
         let p = temp("newer");
-        rusqlite::Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 6").unwrap();
+        rusqlite::Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 7").unwrap();
         assert!(Db::open_at(&p).conn.is_none());
         cleanup(&p);
     }

@@ -229,6 +229,51 @@ pub fn draw_page(f: &Fonts, g: &PageGame, page: Rect, ratio: f32, m: usize) {
     draw_notes(&s, f, &items);
 }
 
+/// Height, in staff units, of the grand staff of `draw_grand_staff`: the staves closed up as on paper, so that
+/// every note from A1 to E6 is `3.5` above the one before it, and room for the ledger lines either side.
+const GRAND_H: f32 = 140.0;
+/// Where the upper staff starts when the staves are closed up: its bottom line is four steps above the lower
+/// staff's top line, with middle C between them.
+const GRAND_UPPER: f32 = 42.0;
+const GRAND_W: f32 = 42.0;
+
+/// The width of `draw_grand_staff`'s staff when it is `h` pixels high.
+pub fn grand_width(h: f32) -> f32 {
+    GRAND_W * h / GRAND_H
+}
+
+/// The pixel height of the head of note `n` on the grand staff drawn in `r`.
+pub fn grand_head_y(r: Rect, n: u8) -> f32 {
+    r.bottom() - head_y(f32::from(n)) * r.h / GRAND_H
+}
+
+/// A full grand staff, from A1 to E6, in `r` (`grand_width(r.h)` wide is natural), and a head on every note of
+/// `shown`, in the note's colour. Rows of the same notes can then be lined up with `grand_head_y`.
+pub fn draw_grand_staff(f: &Fonts, r: Rect, shown: &[bool]) {
+    let ratio = r.h / GRAND_H;
+    let s = Staff { x0: r.x, bottom: r.bottom(), ratio };
+    let rad = paper_radius(ratio);
+    rounded_rect_corners(r, [rad, 0.0, 0.0, rad], PAPER);
+    for base in [0.0, GRAND_UPPER] {
+        for l in LINES {
+            s.line((0.0, base + l), (r.w / ratio, base + l), 0.9, STAFF_LINE);
+        }
+    }
+    s.glyph(&f.music, "\u{1D11E}", CLEF_X, GRAND_UPPER + G_BASELINE, INK);
+    s.glyph(&f.music, "\u{1D122}", CLEF_X, F_BASELINE, INK);
+    let x = 34.0;
+    for n in (0..=CLEF_SPAN[2].1).filter(|&n| shown.get(usize::from(n)).copied().unwrap_or(false)) {
+        // From middle C up a note is read on the upper staff.
+        let (staff, k) = if n >= 16 { (GRAND_UPPER, f32::from(n) - 12.0) } else { (0.0, f32::from(n)) };
+        for p in ledgers(k) {
+            s.line((x - 6.0, staff + p), (x + 6.0, staff + p), 0.9, INK);
+        }
+        let (cx, cy) = (s.x(x), s.y(head_y(f32::from(n))));
+        draw_ellipse(cx, cy, 3.8 * ratio, 2.8 * ratio, -20.0, NOTE_COLORS[note_name(n)]);
+        draw_ellipse_lines(cx, cy, 3.8 * ratio, 2.8 * ratio, -20.0, 1.0, INK);
+    }
+}
+
 /// The clef glyphs of one line whose bottom staff starts at `base`.
 fn draw_clef(s: &Staff, f: &Fonts, clef: usize, base: f32) {
     let (gc, fc) = ("\u{1D11E}", "\u{1D122}");
@@ -337,6 +382,16 @@ mod tests {
     fn stems_flip_at_middle_line() {
         assert_eq!(head_y(10.0), 49.0);
         assert!(!stem_down(9.0) && stem_down(10.0));
+    }
+
+    #[test]
+    fn grand_staff_rows_are_even() {
+        let r = Rect::new(0.0, 10.0, 80.0, 280.0);
+        // Middle C sits between the two staves; every pitch is 3.5 units above the one below.
+        let gap = grand_head_y(r, 0) - grand_head_y(r, 1);
+        assert!((gap - 3.5 * r.h / GRAND_H).abs() < 1e-3);
+        assert!((grand_head_y(r, 16) - grand_head_y(r, 15) + gap).abs() < 1e-3);
+        assert!(grand_head_y(r, 32) > r.y && grand_head_y(r, 0) < r.bottom());
     }
 
     #[test]

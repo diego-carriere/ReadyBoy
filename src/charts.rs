@@ -4,7 +4,10 @@ use macroquad::prelude::*;
 
 use std::cell::Cell;
 
+use crate::game::{SOLFEGE, note_name};
 use crate::platform;
+use crate::staff::{draw_grand_staff, grand_head_y, grand_width};
+use crate::stats::NOTES;
 use crate::ui::*;
 
 thread_local! {
@@ -106,17 +109,26 @@ pub fn controls_layout(area: Rect, u: f32) -> ControlsLayout {
 /// The least height of a chart; a touch screen scrolls rather than squeeze them below it.
 pub const CHART_MIN_H: f32 = 220.0;
 
-/// The height the controls and `n` charts of at least `CHART_MIN_H` need, from the top of `area`.
-pub fn content_h(area: Rect, n: usize, u: f32) -> f32 {
+/// The Notes chart is this many times as tall as the least height: its 33 rows need the room to be told apart.
+pub const NOTES_WEIGHT: f32 = 2.7;
+
+/// The height the controls and the charts need, from the top of `area`: a chart of weight `w` is at least
+/// `w * CHART_MIN_H` high.
+pub fn content_h(area: Rect, weights: &[f32], u: f32) -> f32 {
     let gap = 16.0 * u;
-    controls_layout(area, u).bottom - area.y + gap + n as f32 * CHART_MIN_H * u + n.saturating_sub(1) as f32 * gap
+    controls_layout(area, u).bottom - area.y + gap + weights.iter().sum::<f32>() * CHART_MIN_H * u + weights.len().saturating_sub(1) as f32 * gap
 }
 
-/// `n` charts of the same height, stacked in `area`.
-pub fn chart_rects(area: Rect, n: usize, u: f32) -> Vec<Rect> {
+/// Charts stacked in `area`, each as tall as its weight says relative to the others.
+pub fn chart_rects(area: Rect, weights: &[f32], u: f32) -> Vec<Rect> {
     let gap = 16.0 * u;
-    let h = ((area.h - gap * n.saturating_sub(1) as f32) / n.max(1) as f32).max(0.0);
-    (0..n).map(|i| Rect::new(area.x, area.y + i as f32 * (h + gap), area.w, h)).collect()
+    let unit_h = ((area.h - gap * weights.len().saturating_sub(1) as f32) / weights.iter().sum::<f32>().max(f32::EPSILON)).max(0.0);
+    let mut y = area.y;
+    weights.iter().map(|w| {
+        let r = Rect::new(area.x, y, area.w, w * unit_h);
+        y += r.h + gap;
+        r
+    }).collect()
 }
 
 /// Frame, title and legend of a chart; returns the plot area, `None` when `r` is too small to hold one.
@@ -155,7 +167,7 @@ fn axes(f: &Fonts, plot: Rect, step: f64, top: f64, y_label: &dyn Fn(f64) -> Str
     }
 }
 
-/// A best line and a mean line, one point per bucket with games; no line crosses a bucket without any.
+/// A best line and a mean line, one point per bucket with games, each point joined to the next one with games.
 /// Values are divided by `y_unit` for the axis, `y_label` writes a tick. All `None`: `empty` instead.
 /// The point nearest to the pointer (within 20 `u`) shows its `x_tips` entry and value.
 #[allow(clippy::too_many_arguments)]
@@ -173,8 +185,8 @@ pub fn draw_lines(f: &Fonts, m: Mouse, r: Rect, title: &str, legend: [(&str, Col
         for (i, s) in series.iter().enumerate() {
             let Some(s) = s else { continue };
             let p = at(i, value(s));
-            if let Some(Some(next)) = series.get(i + 1) {
-                let q = at(i + 1, value(next));
+            if let Some((j, next)) = series.iter().enumerate().skip(i + 1).find_map(|(j, n)| n.as_ref().map(|n| (j, n))) {
+                let q = at(j, value(next));
                 draw_line(p.x, p.y, q.x, q.y, 2.0 * u, color);
             }
             draw_circle(p.x, p.y, 3.5 * u, color);
@@ -194,25 +206,34 @@ pub fn draw_lines(f: &Fonts, m: Mouse, r: Rect, title: &str, legend: [(&str, Col
     }
 }
 
-/// One bar per bucket. All zero: `empty` instead. The column under the pointer shows its `x_tips` entry and value.
+/// One bar per bucket, stacked by clef (`legend`, bottom to top). All zero: `empty` instead. The column under the
+/// pointer shows its `x_tips` entry, each clef played and the `total`.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_bars(f: &Fonts, m: Mouse, r: Rect, title: &str, values: &[f64], x_labels: &[String], x_tips: &[String], y_unit: f64, y_label: &dyn Fn(f64) -> String, empty: &str, u: f32) {
-    let Some(plot) = frame(f, r, title, &[], u) else { return };
-    if values.iter().all(|v| *v <= 0.0) {
+pub fn draw_bars(f: &Fonts, m: Mouse, r: Rect, title: &str, legend: [(&str, Color); 3], total: &str, values: &[[f64; 3]], x_labels: &[String], x_tips: &[String], y_unit: f64, y_label: &dyn Fn(f64) -> String, empty: &str, u: f32) {
+    let Some(plot) = frame(f, r, title, &legend, u) else { return };
+    let sum = |v: &[f64; 3]| v.iter().sum::<f64>();
+    if values.iter().all(|v| sum(v) <= 0.0) {
         return centered(&f.regular, empty, plot, 18.0 * u, TEXT_DIM);
     }
-    let (step, top) = nice_ticks(values.iter().copied().fold(0.0, f64::max) / y_unit, 4);
+    let (step, top) = nice_ticks(values.iter().map(sum).fold(0.0, f64::max) / y_unit, 4);
     axes(f, plot, step, top, y_label, x_labels, u);
     let slot = plot.w / values.len() as f32;
+    let height = |v: f64| (v / y_unit / top) as f32 * plot.h;
     for (i, v) in values.iter().enumerate() {
-        let h = (v / y_unit / top) as f32 * plot.h;
-        draw_rectangle(plot.x + i as f32 * slot + slot * 0.15, plot.bottom() - h, slot * 0.7, h, SERIES_TIME);
+        let mut y = plot.bottom();
+        for (part, (_, color)) in v.iter().zip(&legend) {
+            let h = height(*part);
+            draw_rectangle(plot.x + i as f32 * slot + slot * 0.15, y - h, slot * 0.7, h, *color);
+            y -= h;
+        }
     }
     let ptr = pointer(m);
     let i = (((ptr.x - plot.x) / slot) as usize).min(values.len() - 1);
-    if plot.contains(ptr) && values[i] > 0.0 {
-        let top = plot.bottom() - (values[i] / y_unit / top) as f32 * plot.h;
-        tooltip(f, r, vec2(plot.x + (i as f32 + 0.5) * slot, top), &[x_tips[i].clone(), y_label(values[i] / y_unit)], u);
+    if plot.contains(ptr) && sum(&values[i]) > 0.0 {
+        let mut lines = vec![x_tips[i].clone()];
+        lines.extend(values[i].iter().zip(&legend).filter(|(v, _)| **v > 0.0).map(|(v, (name, _))| format!("{name}: {}", y_label(v / y_unit))));
+        lines.push(format!("{total}: {}", y_label(sum(&values[i]) / y_unit)));
+        tooltip(f, r, vec2(plot.x + (i as f32 + 0.5) * slot, plot.bottom() - height(sum(&values[i]))), &lines, u);
     }
 }
 
@@ -229,14 +250,6 @@ fn relative(v: f64, min: f64, max: f64) -> f32 {
     if max > min { ((v - min) / (max - min)) as f32 } else { 0.0 }
 }
 
-/// (step, top) of a percentage axis of exactly `k` steps (the other axis's), `top` at or above `max` and at most 100.
-/// shortcut: the step may be odd (33.3 for k = 3) when no round step fits under 100, rare, upgrade if it shows.
-pub fn percent_ticks(max: f64, k: usize) -> (f64, f64) {
-    let k = k.max(1) as f64;
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0].into_iter().find(|s| s * k >= max && s * k <= 100.0).unwrap_or(100.0 / k);
-    (step, step * k)
-}
-
 /// The tooltip's rounded figure: one decimal at most.
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
@@ -245,41 +258,35 @@ fn round1(v: f64) -> f64 {
 /// Texts of the Notes chart.
 pub struct NoteTexts<'a> {
     pub title: &'a str,
-    pub mean_time: &'a str,
-    pub errors: &'a str,
+    /// What the switch offers: errors, then time.
+    pub metrics: [&'a str; 2],
     pub best: &'a str,
     pub worst: &'a str,
     pub empty: &'a str,
-    /// Do..Si.
-    pub notes: [&'a str; 7],
 }
 
-/// Seven notes, two bars each: the mean response time (left, filled, axis in seconds on the left) and the share of
-/// errors (right, outlined, axis in % on the right). Each bar goes from green (the best of the seven) to red (the
-/// worst of the seven) for its own measure. `values` is (mean ms, error share 0..=1) per note, `None` when the note
-/// was never shown. The note under the pointer shows both figures.
-pub fn draw_note_bars(f: &Fonts, m: Mouse, r: Rect, t: &NoteTexts, values: &[(Option<f64>, Option<f64>); 7], u: f32) {
-    let Some(frame_plot) = frame(f, r, t.title, &[], u) else { return };
-    let right_axis = 44.0 * u;
-    let plot = Rect::new(frame_plot.x, frame_plot.y, frame_plot.w - right_axis, frame_plot.h);
-    if plot.w <= 20.0 * u {
-        return;
-    }
-    // Legend, from the right: the gradient only when it leaves the title its room.
+/// "Do4": the solfège name and the octave of note `n` (0 = A1, 16 = middle C).
+pub fn pitch_name(n: u8) -> String {
+    format!("{}{}", SOLFEGE[note_name(n)], (n + 5) / 7 + 1)
+}
+
+/// One horizontal bar per note, A1 to E6, each starting at its head on a full grand staff at the left of the chart.
+/// `values` is (mean response time in ms, share of errors in 0..=1) per note, `None` when the note was never shown;
+/// the switch in the header picks the one drawn (`metric`: 0 errors, 1 time). Each bar goes from green (the best
+/// note) to red (the worst). The note under the pointer shows both figures.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_note_bars(f: &Fonts, m: Mouse, r: Rect, t: &NoteTexts, values: &[(Option<f64>, Option<f64>); NOTES], metric: &mut usize, u: f32) {
+    let Some(plot) = frame(f, r, t.title, &[], u) else { return };
     let (pad, fs, y) = (14.0 * u, 14.0 * u, r.y + 22.0 * u);
-    let swatch = |x: f32, filled: bool| {
-        let c = TEXT_DIM;
-        draw_rectangle(x, y - 5.0 * u, 10.0 * u, 10.0 * u, if filled { c } else { Color { a: 0.35, ..c } });
-        if !filled {
-            draw_rectangle_lines(x, y - 5.0 * u, 10.0 * u, 10.0 * u, 2.0, c);
-        }
-    };
-    let mut x = r.right() - pad;
+    let switch = Rect::new(r.right() - pad - 170.0 * u, r.y + 7.0 * u, 170.0 * u, 30.0 * u);
+    segmented(f, m, switch, &[("", t.metrics[0]), ("", t.metrics[1])], metric, u);
+    *metric = (*metric).min(1);
+    // The gradient legend, left of the switch, only when it leaves the title its room.
     let title_end = r.x + pad + text_width(&f.bold, t.title, 18.0 * u) + 24.0 * u;
     let gradient = 60.0 * u;
-    let scale_w = text_width(&f.regular, t.best, fs) + text_width(&f.regular, t.worst, fs) + gradient + 12.0 * u + 24.0 * u;
-    let swatches_w = text_width(&f.regular, t.mean_time, fs) + text_width(&f.regular, t.errors, fs) + 2.0 * 20.0 * u + 24.0 * u;
-    if x - swatches_w - scale_w >= title_end {
+    let scale_w = text_width(&f.regular, t.best, fs) + text_width(&f.regular, t.worst, fs) + gradient + 12.0 * u;
+    let mut x = switch.x - 24.0 * u;
+    if x - scale_w >= title_end {
         text_right(&f.regular, t.worst, x, y, fs, TEXT_DIM);
         x -= text_width(&f.regular, t.worst, fs) + 6.0 * u;
         for i in 0..24 {
@@ -288,61 +295,54 @@ pub fn draw_note_bars(f: &Fonts, m: Mouse, r: Rect, t: &NoteTexts, values: &[(Op
         }
         x -= gradient + 6.0 * u;
         text_right(&f.regular, t.best, x, y, fs, TEXT_DIM);
-        x -= text_width(&f.regular, t.best, fs) + 24.0 * u;
     }
-    if x - swatches_w >= title_end {
-        text_right(&f.regular, t.errors, x, y, fs, TEXT_DIM);
-        x -= text_width(&f.regular, t.errors, fs) + 6.0 * u + 10.0 * u;
-        swatch(x, false);
-        x -= 14.0 * u;
-        text_right(&f.regular, t.mean_time, x, y, fs, TEXT_DIM);
-        x -= text_width(&f.regular, t.mean_time, fs) + 6.0 * u + 10.0 * u;
-        swatch(x, true);
+    // Errors in percent, times in tenths of a second (a tick step is never below 1).
+    let vals: Vec<Option<f64>> = values.iter().map(|v| if *metric == 0 { v.1.map(|e| e * 100.0) } else { v.0.map(|ms| ms / 100.0) }).collect();
+    let staff = Rect::new(r.x + pad, plot.y, grand_width(plot.h), plot.h);
+    let bars = Rect::new(staff.right() + 6.0 * u, plot.y, (plot.right() - staff.right() - 6.0 * u - 24.0 * u).max(0.0), plot.h);
+    if bars.w <= 20.0 * u {
+        return;
     }
-    if values.iter().all(|v| v.0.is_none() && v.1.is_none()) {
-        return centered(&f.regular, t.empty, plot, 18.0 * u, TEXT_DIM);
+    draw_grand_staff(f, staff, &vals.iter().map(Option::is_some).collect::<Vec<_>>());
+    if vals.iter().all(Option::is_none) {
+        return centered(&f.regular, t.empty, bars, 18.0 * u, TEXT_DIM);
     }
-    let range = |v: Vec<f64>| (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(0.0, f64::max));
-    let (time, err) = (range(values.iter().filter_map(|v| v.0).collect()), range(values.iter().filter_map(|v| v.1).collect()));
-    // Times in tenths of a second (a step is never below 1), errors in percent on the same gridlines.
-    let (step, top) = nice_ticks(if time.1 > 0.0 { time.1 / 100.0 } else { 0.0 }, 4);
-    let k = (top / step).round() as usize;
-    let (err_step, err_top) = percent_ticks(err.1 * 100.0, k);
-    let labels: Vec<String> = t.notes.iter().map(|n| n.to_string()).collect();
-    axes(f, plot, step, top, &|v| format!("{} s", round1(v / 10.0)), &labels, u);
-    for i in 0..=k {
-        let yy = plot.bottom() - i as f32 / k as f32 * plot.h;
-        text(&f.regular, &format!("{}%", round1(i as f64 * err_step)), plot.right() + 8.0 * u, yy, 13.0 * u, TEXT_DIM);
+    let (lo, hi) = (vals.iter().flatten().copied().fold(f64::INFINITY, f64::min), vals.iter().flatten().copied().fold(0.0, f64::max));
+    let (step, top) = nice_ticks(hi, 4);
+    let label = |v: f64| if *metric == 0 { format!("{}%", round1(v)) } else { format!("{} s", round1(v / 10.0)) };
+    for k in 0..=(top / step).round() as usize {
+        let v = k as f64 * step;
+        let gx = bars.x + (v / top) as f32 * bars.w;
+        draw_line(gx, plot.y, gx, plot.bottom(), 1.0, if k == 0 { BUTTON_DOWN } else { BUTTON });
+        let l = label(v);
+        text(&f.regular, &l, gx - text_width(&f.regular, &l, 13.0 * u) / 2.0, plot.bottom() + 16.0 * u, 13.0 * u, TEXT_DIM);
     }
-    let slot = plot.w / 7.0;
+    let row = grand_head_y(staff, 0) - grand_head_y(staff, 1);
+    let bar_h = (row * 0.85).max(2.0);
+    let bar = |n: usize, v: f64| Rect::new(bars.x, grand_head_y(staff, n as u8) - bar_h / 2.0, ((v / top) as f32 * bars.w).max(2.0), bar_h);
     let ptr = pointer(m);
-    let hover = plot.contains(ptr).then(|| (((ptr.x - plot.x) / slot) as usize).min(6));
-    for (i, (ms, share)) in values.iter().enumerate() {
-        let x0 = plot.x + i as f32 * slot;
-        if hover == Some(i) {
-            draw_rectangle(x0, plot.y, slot, plot.h, Color { a: 0.06, ..TEXT });
-        }
-        let w = slot * 0.3;
-        if let Some(v) = ms {
-            let h = (v / 100.0 / top) as f32 * plot.h;
-            draw_rectangle(x0 + slot * 0.5 - w - 1.0 * u, plot.bottom() - h, w, h, heat(relative(*v, time.0, time.1)));
-        }
-        if let Some(v) = share {
-            let (h, c) = ((v * 100.0 / err_top) as f32 * plot.h, heat(relative(*v, err.0, err.1)));
-            let bx = x0 + slot * 0.5 + 1.0 * u;
-            draw_rectangle(bx, plot.bottom() - h, w, h, Color { a: 0.35, ..c });
-            draw_rectangle_lines(bx, plot.bottom() - h, w, h, 2.0, c);
+    let hover = (plot.contains(ptr) || staff.contains(ptr))
+        .then(|| vals.iter().enumerate().filter(|(_, v)| v.is_some()).map(|(n, _)| (n, (grand_head_y(staff, n as u8) - ptr.y).abs())).filter(|(_, d)| *d <= 10.0 * u).min_by(|a, b| a.1.total_cmp(&b.1)))
+        .flatten();
+    if let Some((n, _)) = hover {
+        draw_rectangle(bars.x, grand_head_y(staff, n as u8) - row / 2.0, bars.w, row, Color { a: 0.12, ..TEXT });
+    }
+    for (n, v) in vals.iter().enumerate() {
+        if let Some(v) = v {
+            let b = bar(n, *v);
+            draw_rectangle(b.x, b.y, b.w, b.h, heat(relative(*v, lo, hi)));
         }
     }
-    if let Some(i) = hover.filter(|&i| values[i].0.is_some() || values[i].1.is_some()) {
+    if let Some((n, _)) = hover {
         let figure = |label: &str, v: Option<String>| format!("{label}: {}", v.unwrap_or_else(|| "\u{2013}".into()));
         let lines = [
-            t.notes[i].to_string(),
-            figure(t.mean_time, values[i].0.map(|v| format!("{} s", (v / 10.0).round() / 100.0))),
-            figure(t.errors, values[i].1.map(|v| format!("{}%", round1(v * 100.0)))),
+            pitch_name(n as u8),
+            figure(t.metrics[0], values[n].1.map(|e| format!("{}%", round1(e * 100.0)))),
+            figure(t.metrics[1], values[n].0.map(|ms| format!("{} s", (ms / 10.0).round() / 100.0))),
         ];
-        // Under the legend line, whatever the chart's height.
-        tooltip(f, Rect::new(r.x, r.y + 34.0 * u, r.w, r.h - 34.0 * u), vec2(plot.x + (i as f32 + 0.5) * slot, plot.y + plot.h * 0.6), &lines, u);
+        let at = bar(n, vals[n].unwrap_or(0.0));
+        // Under the header line, whatever the chart's height.
+        tooltip(f, Rect::new(r.x, r.y + 34.0 * u, r.w, r.h - 34.0 * u), vec2(at.right(), at.y + at.h / 2.0), &lines, u);
     }
 }
 
@@ -351,12 +351,24 @@ pub fn side_by_side(area: Rect, u: f32) -> bool {
     area.w >= 960.0 * u
 }
 
-/// `n` charts like `chart_rects`, the last two sharing a row (half a width each) when `pair_last`.
-pub fn progress_rects(area: Rect, n: usize, pair_last: bool, u: f32) -> Vec<Rect> {
+/// The weights of the rows: the last two charts share one, as tall as the taller of them, when `pair_last`.
+pub fn row_weights(weights: &[f32], pair_last: bool) -> Vec<f32> {
+    let n = weights.len();
     if !pair_last || n < 2 {
-        return chart_rects(area, n, u);
+        return weights.to_vec();
     }
-    let mut r = chart_rects(area, n - 1, u);
+    let mut rows = weights[..n - 2].to_vec();
+    rows.push(weights[n - 2].max(weights[n - 1]));
+    rows
+}
+
+/// The charts like `chart_rects`, the last two sharing a row (half a width each) when `pair_last`.
+pub fn progress_rects(area: Rect, weights: &[f32], pair_last: bool, u: f32) -> Vec<Rect> {
+    let n = weights.len();
+    if !pair_last || n < 2 {
+        return chart_rects(area, weights, u);
+    }
+    let mut r = chart_rects(area, &row_weights(weights, true), u);
     let last = r.pop().unwrap_or_default();
     let w = ((last.w - 16.0 * u) / 2.0).max(0.0);
     r.push(Rect::new(last.x, last.y, w, last.h));
@@ -391,15 +403,9 @@ mod tests {
     }
 
     #[test]
-    fn percent_axis_has_the_other_axis_steps() {
-        for k in 1..=8 {
-            for max in [0.0, 3.0, 12.0, 37.0, 74.0, 99.0, 100.0] {
-                let (step, top) = percent_ticks(max, k);
-                assert!(top >= max && top <= 100.0 + 1e-9 && (top / step - k as f64).abs() < 1e-9, "{k} {max}: {step} {top}");
-            }
-        }
-        assert_eq!(percent_ticks(37.0, 4), (10.0, 40.0));
-        assert_eq!(percent_ticks(90.0, 4), (25.0, 100.0));
+    fn pitch_names_carry_their_octave() {
+        assert_eq!((pitch_name(0).as_str(), pitch_name(16).as_str(), pitch_name(2).as_str(), pitch_name(32).as_str()), ("La1", "Do4", "Do2", "Mi6"));
+        assert_eq!(pitch_name(15), "Si3");
     }
 
     #[test]
@@ -407,16 +413,22 @@ mod tests {
         let area = Rect::new(10.0, 200.0, 1200.0, 500.0);
         assert!(side_by_side(area, 1.0) && !side_by_side(Rect { w: 959.0, ..area }, 1.0));
         for (n, pair) in [(2, false), (2, true), (3, true), (4, true), (4, false)] {
-            let r = progress_rects(area, n, pair, 1.0);
+            let mut weights = vec![1.0; n];
+            weights[n - 2] = NOTES_WEIGHT;
+            let r = progress_rects(area, &weights, pair, 1.0);
             assert_eq!(r.len(), n);
             for (i, a) in r.iter().enumerate() {
                 assert!(a.x >= area.x - 0.01 && a.right() <= area.right() + 0.01 && a.y >= area.y && a.bottom() <= area.bottom() + 0.01);
                 assert!(r[i + 1..].iter().all(|b| !overlap(*a, *b)), "{n} {pair}");
             }
         }
-        let r = progress_rects(area, 3, true, 1.0);
+        let r = progress_rects(area, &[1.0, NOTES_WEIGHT, 1.0], true, 1.0);
         assert_eq!((r[1].y, r[1].h, r[1].w), (r[2].y, r[2].h, r[2].w));
         assert!(r[0].y < r[1].y && r[0].w > r[1].w);
+        // The Notes chart is the taller one, whether it stands alone in its row or not.
+        assert!((r[1].h / r[0].h - NOTES_WEIGHT).abs() < 1e-3);
+        let stacked = progress_rects(area, &[1.0, NOTES_WEIGHT, 1.0], false, 1.0);
+        assert!((stacked[1].h / stacked[0].h - NOTES_WEIGHT).abs() < 1e-3 && (stacked[2].h - stacked[0].h).abs() < 1e-3);
     }
 
     #[test]
@@ -454,17 +466,18 @@ mod tests {
     #[test]
     fn content_height_grows_with_the_charts() {
         let area = Rect::new(0.0, 100.0, 400.0, 300.0);
-        let (two, three) = (content_h(area, 2, 1.0), content_h(area, 3, 1.0));
+        let (two, three) = (content_h(area, &[1.0; 2], 1.0), content_h(area, &[1.0; 3], 1.0));
         assert!(three - two >= CHART_MIN_H && two > 2.0 * CHART_MIN_H);
+        assert!(content_h(area, &[1.0, NOTES_WEIGHT], 1.0) - two >= (NOTES_WEIGHT - 1.0) * CHART_MIN_H - 0.01);
         let c = controls_layout(area, 1.0);
-        assert_eq!(content_h(area, 0, 1.0), c.bottom - area.y + 16.0);
+        assert_eq!(content_h(area, &[], 1.0), c.bottom - area.y + 16.0);
     }
 
     #[test]
     fn charts_share_the_height() {
         let area = Rect::new(10.0, 200.0, 800.0, 400.0);
         for n in 0..4 {
-            let r = chart_rects(area, n, 1.0);
+            let r = chart_rects(area, &vec![1.0; n], 1.0);
             assert_eq!(r.len(), n);
             for (i, a) in r.iter().enumerate() {
                 assert!(a.y >= area.y && a.bottom() <= area.bottom() + 0.01 && a.x == area.x && a.w == area.w);

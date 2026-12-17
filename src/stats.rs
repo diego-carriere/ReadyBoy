@@ -120,6 +120,9 @@ pub fn range_label(w: &Window, months: &[&str; 12]) -> String {
     format!("{} \u{2013} {}", day_name(first, months), day_name(last.last, months))
 }
 
+/// The notes of the game's range: A1 (0) to E6 (32), as everywhere.
+pub const NOTES: usize = 33;
+
 /// One game, as the statistics need it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatsGame {
@@ -132,8 +135,10 @@ pub struct StatsGame {
     pub finished: bool,
     pub elapsed_ms: Option<i64>,
     pub duration_ms: i64,
-    /// The game's answers per note name (`game::note_name`, 0 = Do).
-    pub notes: [Tally; 7],
+    /// 0 G, 1 F, 2 G+F.
+    pub clef: usize,
+    /// The game's answers per note (0 = A1 … 32 = E6, octaves apart).
+    pub notes: [Tally; NOTES],
 }
 
 /// What one game's answers say about one note name.
@@ -171,6 +176,8 @@ pub struct Progress {
     pub menu: bool,
     pub menu_scroll: crate::ui::ListScroll,
     pub first_day: Option<i64>,
+    /// What the Notes chart shows: 0 errors, 1 time.
+    pub note_metric: usize,
     /// Drag-to-scroll on a touch screen, when the controls and charts do not fit the height.
     pub scroll: crate::ui::Scroll,
 }
@@ -180,7 +187,7 @@ impl Progress {
     pub fn new(data: Option<StatsData>, presets: Vec<Preset>, selected: Option<i64>) -> Progress {
         let first_day = data.as_ref().and_then(|d| d.games.iter().map(|g| g.day).min());
         let selected = presets.iter().position(|p| Some(p.id) == selected).unwrap_or(0);
-        Progress { data, presets, selected, period: 1, back: 0, menu: false, menu_scroll: Default::default(), first_day, scroll: Default::default() }
+        Progress { data, presets, selected, period: 1, back: 0, menu: false, menu_scroll: Default::default(), first_day, note_metric: 0, scroll: Default::default() }
     }
 
     pub fn preset(&self) -> Option<&Preset> {
@@ -243,12 +250,12 @@ pub fn series(games: &[StatsGame], preset: i64, w: &Window, metric: Metric) -> V
     sums.into_iter().map(|s| s.map(|(best, sum, n)| (best, sum / n as f64))).collect()
 }
 
-/// Per note name (Do..Si, octaves merged), over the games of `preset` in the whole window: (mean response time in
-/// ms, share of errors in 0..=1), `None` for a note never shown. A wrong answer or a note that passed the bar
-/// unanswered is an error; only the answers given have a time. Abandoned games count.
-pub fn note_stats(games: &[StatsGame], preset: i64, w: &Window) -> [(Option<f64>, Option<f64>); 7] {
+/// Per note (A1..E6), over the games of `preset` in the whole window: (mean response time in ms, share of errors
+/// in 0..=1), `None` for a note never shown. A wrong answer or a note that passed the bar unanswered is an error;
+/// only the answers given have a time.
+pub fn note_stats(games: &[StatsGame], preset: i64, w: &Window) -> [(Option<f64>, Option<f64>); NOTES] {
     let (first, last) = (w.buckets[0].first, w.buckets[w.buckets.len() - 1].last);
-    let mut total = [Tally::default(); 7];
+    let mut total = [Tally::default(); NOTES];
     for g in games.iter().filter(|g| g.preset == Some(preset) && (first..=last).contains(&g.day)) {
         for (t, n) in total.iter_mut().zip(&g.notes) {
             (t.seen, t.wrong, t.ms_sum, t.ms_n) = (t.seen + n.seen, t.wrong + n.wrong, t.ms_sum + n.ms_sum, t.ms_n + n.ms_n);
@@ -257,17 +264,17 @@ pub fn note_stats(games: &[StatsGame], preset: i64, w: &Window) -> [(Option<f64>
     total.map(|t| ((t.ms_n > 0).then(|| t.ms_sum as f64 / f64::from(t.ms_n)), (t.seen > 0).then(|| f64::from(t.wrong) / f64::from(t.seen))))
 }
 
-/// Time played in a game: its own clock, else the full duration when it finished, else nothing.
+/// Time played in a game: its own clock (a page), else the full duration.
 pub fn time_played_ms(g: &StatsGame) -> i64 {
-    g.elapsed_ms.unwrap_or(if g.finished { g.duration_ms } else { 0 })
+    g.elapsed_ms.unwrap_or(g.duration_ms)
 }
 
-/// Total time played per bucket, ms, over every game.
-pub fn time_played(games: &[StatsGame], w: &Window) -> Vec<i64> {
-    let mut total = vec![0; w.buckets.len()];
+/// Time played per bucket and clef (G, F, G+F), ms, over every game.
+pub fn time_played(games: &[StatsGame], w: &Window) -> Vec<[i64; 3]> {
+    let mut total = vec![[0; 3]; w.buckets.len()];
     for g in games {
         if let Some(i) = bucket_of(w, g.day) {
-            total[i] += time_played_ms(g);
+            total[i][g.clef.min(2)] += time_played_ms(g);
         }
     }
     total
@@ -417,7 +424,7 @@ mod tests {
     }
 
     fn data(days: &[i64]) -> Option<StatsData> {
-        let g = |day| StatsGame { day, preset: None, kind: 0, score: 1, finished: true, elapsed_ms: None, duration_ms: 1000, notes: Default::default() };
+        let g = |day| StatsGame { day, preset: None, kind: 0, score: 1, finished: true, elapsed_ms: None, duration_ms: 1000, clef: 0, notes: [Tally::default(); NOTES] };
         Some(StatsData { today: today(), games: days.iter().map(|&d| g(d)).collect() })
     }
 
@@ -466,7 +473,7 @@ mod tests {
     }
 
     fn game(day: i64, preset: Option<i64>, score: i32, finished: bool) -> StatsGame {
-        StatsGame { day, preset, kind: 0, score, finished, elapsed_ms: None, duration_ms: 120_000, notes: Default::default() }
+        StatsGame { day, preset, kind: 0, score, finished, elapsed_ms: None, duration_ms: 120_000, clef: 0, notes: [Tally::default(); NOTES] }
     }
 
     #[test]
@@ -502,31 +509,31 @@ mod tests {
     fn time_played() {
         let t = today();
         let w = window(Period::D7, 0, t, None);
-        let abandoned = StatsGame { elapsed_ms: Some(30_000), ..game(t, Some(1), 3, false) };
-        assert_eq!(time_played_ms(&abandoned), 30_000);
+        let page = StatsGame { kind: 1, elapsed_ms: Some(30_000), clef: 1, ..game(t, Some(1), 3, true) };
+        assert_eq!(time_played_ms(&page), 30_000);
         assert_eq!(time_played_ms(&game(t, None, 3, true)), 120_000);
-        assert_eq!(time_played_ms(&game(t, None, 3, false)), 0);
-        let games = [abandoned, game(t, Some(2), 3, true), game(t, None, 3, true), game(t - 1, None, 3, true), game(t + 3, None, 3, true)];
+        let grand = StatsGame { clef: 2, ..game(t, None, 3, true) };
+        let games = [page, game(t, Some(2), 3, true), grand, game(t - 1, None, 3, true), game(t + 3, None, 3, true)];
         let total = super::time_played(&games, &w);
-        assert_eq!((total[6], total[5]), (270_000, 120_000));
-        assert_eq!(total[..5].iter().sum::<i64>(), 0);
+        assert_eq!((total[6], total[5]), ([120_000, 30_000, 120_000], [120_000, 0, 0]));
+        assert_eq!(total[..5].iter().flatten().sum::<i64>(), 0);
     }
 
     #[test]
     fn note_stats_follow_preset_and_window() {
         let t = today();
         let w = window(Period::D7, 0, t, None);
-        let mut notes = [Tally::default(); 7];
-        notes[0] = Tally { seen: 4, wrong: 1, ms_sum: 3000, ms_n: 3 }; // one note passed unanswered: an error, no time
-        notes[2] = Tally { seen: 1, wrong: 1, ms_sum: 900, ms_n: 1 };
+        let mut notes = [Tally::default(); NOTES];
+        notes[16] = Tally { seen: 4, wrong: 1, ms_sum: 3000, ms_n: 3 }; // one note passed unanswered: an error, no time
+        notes[20] = Tally { seen: 1, wrong: 1, ms_sum: 900, ms_n: 1 };
         let g = |day, preset| StatsGame { notes, ..game(day, preset, 0, false) };
         let games = [g(t, Some(1)), g(t - 6, Some(1)), g(t, Some(2)), g(t - 7, Some(1)), g(t + 1, Some(1))];
         let s = note_stats(&games, 1, &w);
-        assert_eq!(s[0], (Some(1000.0), Some(0.25)));
-        assert_eq!(s[2], (Some(900.0), Some(1.0)));
-        assert!(s.iter().enumerate().all(|(i, x)| [0, 2].contains(&i) || *x == (None, None)));
-        assert_eq!(note_stats(&games, 9, &w), [(None, None); 7]);
-        let seen_only = StatsGame { notes: [Tally { seen: 2, wrong: 2, ..Default::default() }; 7], ..game(t, Some(5), 0, true) };
+        assert_eq!(s[16], (Some(1000.0), Some(0.25)));
+        assert_eq!(s[20], (Some(900.0), Some(1.0)));
+        assert!(s.iter().enumerate().all(|(i, x)| [16, 20].contains(&i) || *x == (None, None)));
+        assert_eq!(note_stats(&games, 9, &w), [(None, None); NOTES]);
+        let seen_only = StatsGame { notes: [Tally { seen: 2, wrong: 2, ..Default::default() }; NOTES], ..game(t, Some(5), 0, true) };
         assert_eq!(note_stats(&[seen_only], 5, &w)[3], (None, Some(1.0)));
     }
 }
