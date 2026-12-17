@@ -31,6 +31,8 @@ pub struct Editing {
 pub enum Confirm {
     Overwrite { id: i64, games: i64 },
     Delete { id: i64, games: i64 },
+    /// Adds the missing built-in presets back (from the Settings dialog, which hides meanwhile).
+    Restore,
 }
 
 pub struct Start {
@@ -210,7 +212,6 @@ pub fn check_name(text: &str, presets: &[Preset], target: Option<i64>) -> Result
 enum Item {
     Rename,
     Delete,
-    Restore,
 }
 
 /// A preset block's height in units: 46; on a touch screen two 48 dp strips tall, or one when the screen is `compact`.
@@ -787,16 +788,13 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
     }
     // The actions, all on the left: "+ New", then "Save" and "Revert" once the preset is modified, and a "⋯" menu at the right end
-    // (Rename, Delete…, Restore built-in presets) after them; the name field replaces them while one is open.
+    // (Rename, Delete…) after them; the name field replaces them while one is open.
     let bar = Rect::new(x0, (fl.strip_y + bh + 8.0) * u, cw, bh * u);
     let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
     let modified = chosen.filter(|p| !p.settings.same_game(&st.settings));
     let mut items = Vec::new();
     if chosen.is_some() {
         items.extend([(Item::Rename, tr.rename.to_owned()), (Item::Delete, format!("{}…", tr.delete))]);
-    }
-    if db.can_restore_presets() {
-        items.push((Item::Restore, tr.restore_presets.to_owned()));
     }
     let mut menu_button = None;
     let (gap, fs, pad, bt_h) = (8.0 * u, 14.0 * u, 28.0 * u, (32.0 * u).max(touch_min()).min(bar.h));
@@ -1036,19 +1034,27 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             (Some(Choice::Pick(i)), _) => match (items[i].0, chosen) {
                 (Item::Rename, Some(p)) => st.edit(Some(p.id), p.name.clone()),
                 (Item::Delete, Some(p)) => preset_action(st, db, p, false),
-                (Item::Restore, _) => {
-                    db.restore_presets();
-                }
                 _ => {}
             },
             (None, _) if menu_button.is_some() => st.menu = Some(scroll),
             _ => {}
         }
     }
-    if open == Open::Dialog && confirming && let Some(c) = st.confirm {
+    if open == Open::Dialog && confirming && let Some(Confirm::Restore) = st.confirm {
+        let (fs, live) = (20.0 * u, Mouse::now());
+        let (area, result) = dialog(f, live, &format!("{}?", tr.restore_presets), 40.0 * u, fs, u, true, tr.restore, Some(tr.cancel));
+        text(&f.regular, tr.restore_body, area.x, area.y + area.h / 2.0, 18.0 * u, TEXT);
+        if result == Some(true) {
+            db.restore_presets();
+        }
+        if result.is_some() {
+            st.confirm = None;
+        }
+    } else if open == Open::Dialog && confirming && let Some(c) = st.confirm {
         let (id, games, ok) = match c {
             Confirm::Overwrite { id, games } => (id, games, tr.overwrite),
             Confirm::Delete { id, games } => (id, games, tr.delete),
+            Confirm::Restore => unreachable!("handled above"),
         };
         let name = presets.iter().find(|p| p.id == id).map_or("", |p| p.name.as_str());
         let (then, k) = (if matches!(c, Confirm::Overwrite { .. }) { tr.games_deleted } else { tr.games_kept }, usize::from(games != 1));
@@ -1060,6 +1066,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             match c {
                 Confirm::Overwrite { .. } => st.overwrite(db, id),
                 Confirm::Delete { .. } => st.delete(db, id),
+                Confirm::Restore => {}
             }
         }
         if result.is_some() {
@@ -1067,13 +1074,14 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
     }
 
-    if open == Open::Dialog && let Some((flags, volumes)) = &mut st.sound {
+    // The confirmation hides the Settings dialog while it is up; the ticks wait in `st.sound`.
+    if open == Open::Dialog && !confirming && let Some((flags, volumes)) = &mut st.sound {
         // The Settings window is about 560 units tall: on a phone held sideways it shrinks to fit.
-        let u = if crate::platform::touch() { u.min(h / 560.0) } else { u };
+        let u = if crate::platform::touch() { u.min(h / 640.0) } else { u };
         let (fs, row) = (20.0 * u, 48.0 * u);
         let live = Mouse::now();
         let gap = 16.0 * u;
-        let (area, result) = dialog(f, live, tr.settings, row * 3.0 + 140.0 * u + gap, fs, u, true, "OK", None);
+        let (area, result) = dialog(f, live, tr.settings, row * 4.0 + 140.0 * u + 2.0 * gap, fs, u, true, "OK", None);
         let voice_label = if matches!(voice, Some(VoiceState::Unavailable(_))) { tr.voice_unavailable } else { tr.voice };
         // Groups: sound (two checkboxes on a line, then the volumes), then the answer sources (voice; MIDI and its octave on a line).
         let half = area.w / 2.0;
@@ -1087,6 +1095,15 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         let pair = [fit(tr.mute, tr.mute_duck).min(1.0) * fs, fit(tr.midi, tr.midi_octave).min(1.0) * fs];
         for (label, i, r) in cells {
             checkbox(f, live, r, label, &mut flags[i], if i == 2 { fs } else { pair[usize::from(i > 2)] });
+        }
+        // Built-in presets: a button, greyed while none is missing or there is no room.
+        let restore = Rect::new(area.x, area.y + sound_end + 2.0 * gap + 2.0 * row, area.w, row);
+        let can = db.can_restore_presets();
+        if draw_button(f, if can { live } else { Mouse::NONE }, restore, tr.restore_presets, fs, false) {
+            st.confirm = Some(Confirm::Restore);
+        }
+        if !can {
+            rounded_rect(restore, radius_of(restore), Color { a: 0.6, ..SURFACE });
         }
         draw_line(area.x, area.y + sound_end + gap / 2.0, area.x + area.w, area.y + sound_end + gap / 2.0, 1.0, BUTTON_DOWN);
         // Mute silences every sound: its volumes are greyed and locked.
