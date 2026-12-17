@@ -833,8 +833,13 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             }
         } else if m.pressed {
             let heads = [(End::Low, ambitus_head(band, &st.settings, ratio, false)), (End::High, ambitus_head(band, &st.settings, ratio, true))];
-            // Anywhere in the band grabs the nearer end: a finger cannot be expected to land on a small head.
-            let grab = heads.into_iter().filter(|(_, p)| band.contains(m.pos) || p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0));
+            // On a mouse, anywhere in the band grabs the nearer end. On a touch screen only a press near a head does, so a
+            // scroll that starts in the band is not taken for a drag.
+            let touch = crate::platform::touch();
+            let grab = heads.into_iter().filter(|(_, p)| {
+                let near = p.distance(m.pos) <= (12.0 * u).max(touch_min() / 2.0);
+                if touch { near } else { band.contains(m.pos) || near }
+            });
             if let Some((end, _)) = grab.min_by(|a, b| a.1.distance(m.pos).total_cmp(&b.1.distance(m.pos))) {
                 st.drag = Some((end, st.settings));
             }
