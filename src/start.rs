@@ -980,8 +980,11 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         let cells = [(tr.mute, 0, cell(0.0, 0.0, half)), (tr.mute_duck, 1, cell(half, 0.0, half)),
             (voice_label, 2, cell(0.0, sound_end + gap, area.w)),
             (tr.midi, 3, cell(0.0, sound_end + gap + row, half)), (tr.midi_octave, 4, cell(half, sound_end + gap + row, half))];
+        // A line of two shrinks its text until both labels fit their half (a narrow portrait screen).
+        let fit = |a: &str, b: &str| (half - 24.0 * u) / (1.8 * fs + text_width(&f.regular, a, fs).max(text_width(&f.regular, b, fs)));
+        let pair = [fit(tr.mute, tr.mute_duck).min(1.0) * fs, fit(tr.midi, tr.midi_octave).min(1.0) * fs];
         for (label, i, r) in cells {
-            checkbox(f, live, r, label, &mut flags[i], fs);
+            checkbox(f, live, r, label, &mut flags[i], if i == 2 { fs } else { pair[usize::from(i > 2)] });
         }
         draw_line(area.x, area.y + sound_end + gap / 2.0, area.x + area.w, area.y + sound_end + gap / 2.0, 1.0, BUTTON_DOWN);
         // Mute silences every sound: its volumes are greyed and locked.
