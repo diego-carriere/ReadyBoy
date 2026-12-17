@@ -1,6 +1,6 @@
 # ReadyBoy
 
-Learn to read music by playing against the clock. Notes scroll along a staff: click their names as fast as you can. A Linux (and Android) note-reading trainer derived from SolfaRead.
+Learn to read music by playing against the clock. Notes scroll along a staff: click their names as fast as you can. A Linux and Android note-reading trainer derived from SolfaRead.
 
 ## Features
 
