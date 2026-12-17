@@ -516,14 +516,42 @@ pub fn note_button(f: &Fonts, m: Mouse, downs: &[Vec2], r: Rect, idx: usize, nam
     pressed_in(downs, r)
 }
 
+thread_local! {
+    /// Animated value of each toggle widget, keyed by kind and top-left corner. A widget seen for the first time
+    /// starts at its target, so a screen opens without animation.
+    static GLIDE: std::cell::RefCell<std::collections::HashMap<(u8, i32, i32), f32>> = Default::default();
+}
+
+/// Moves the value of the widget `kind` at `r` towards `target` (exponentially, about 150 ms) and returns it.
+fn glide(kind: u8, r: Rect, target: f32) -> f32 {
+    GLIDE.with_borrow_mut(|g| {
+        let v = g.entry((kind, r.x.round() as i32, r.y.round() as i32)).or_insert(target);
+        *v += (target - *v) * (1.0 - (-get_frame_time() * 18.0).exp());
+        if (target - *v).abs() < 0.002 {
+            *v = target;
+        }
+        *v
+    })
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
+}
+
 pub fn checkbox(f: &Fonts, m: Mouse, r: Rect, label: &str, value: &mut bool, fs: f32) {
     let s = fs * 1.2;
     let b = Rect::new(r.x, r.y + (r.h - s) / 2.0, s, s);
+    let t = glide(0, r, if *value { 1.0 } else { 0.0 });
     rounded_rect(b, s * 0.3, BUTTON);
-    rounded_outline(b, s * 0.3, 2.0, TEXT_DIM);
-    if *value {
-        draw_line(b.x + s * 0.2, b.y + s * 0.5, b.x + s * 0.42, b.y + s * 0.75, s * 0.15, ACCENT);
-        draw_line(b.x + s * 0.42, b.y + s * 0.75, b.x + s * 0.82, b.y + s * 0.22, s * 0.15, ACCENT);
+    rounded_outline(b, s * 0.3, 2.0, mix(TEXT_DIM, ACCENT, t));
+    if t > 0.0 {
+        // The tick grows from the box's centre as it fades in.
+        let (cx, cy, k) = (b.x + s * 0.5, b.y + s * 0.5, 0.5 + 0.5 * t);
+        let p = |x: f32, y: f32| (cx + (b.x + s * x - cx) * k, cy + (b.y + s * y - cy) * k);
+        let (a, c, d) = (p(0.2, 0.5), p(0.42, 0.75), p(0.82, 0.22));
+        let col = Color { a: t, ..ACCENT };
+        draw_line(a.0, a.1, c.0, c.1, s * 0.15, col);
+        draw_line(c.0, c.1, d.0, d.1, s * 0.15, col);
     }
     text(&f.regular, label, b.x + s * 1.5, r.y + r.h / 2.0, fs, TEXT);
     if m.clicked(r) {
@@ -650,12 +678,20 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
     card(r, radius_of(r), SURFACE);
     let pad = 5.0 * u;
     let inner = Rect::new(r.x + pad, r.y + pad, (r.w - 2.0 * pad).max(0.0), (r.h - 2.0 * pad).max(0.0));
-    for (i, (s, (glyph, label))) in cells(inner, n, 4.0 * u).zip(items).enumerate() {
-        let on = i == *selected;
-        if on || s.contains(m.pos) {
-            rounded_rect(s, radius_of(s), if on { ACCENT } else { BUTTON_DOWN });
+    // The amber pill slides to the selected cell; each label turns dark as the pill reaches it.
+    let pos = glide(1, r, *selected as f32);
+    let cells: Vec<Rect> = cells(inner, n, 4.0 * u).collect();
+    for (i, s) in cells.iter().enumerate() {
+        if i != *selected && s.contains(m.pos) {
+            rounded_rect(*s, radius_of(*s), BUTTON_DOWN);
         }
-        let fg = if on { BG } else { TEXT };
+    }
+    if let Some(c) = cells.first() {
+        let pill = Rect::new(c.x + pos * inner.w / n as f32, c.y, c.w, c.h);
+        rounded_rect(pill, radius_of(pill), ACCENT);
+    }
+    for (i, (s, (glyph, label))) in cells.into_iter().zip(items).enumerate() {
+        let fg = mix(TEXT, BG, (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0));
         if glyph.is_empty() {
             centered(&f.bold, label, s, 18.0 * u, fg);
             continue;
