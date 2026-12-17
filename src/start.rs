@@ -201,11 +201,11 @@ pub fn check_name(text: &str, presets: &[Preset], target: Option<i64>) -> Result
     }
 }
 
-/// A preset block's height in units: 46; on a touch screen two 48 dp strips tall (the "×" and "set" strips).
+/// A preset block's height in units: 46; on a touch screen two 48 dp strips tall, or one when the screen is `compact`.
 const BLOCK_H: f32 = 46.0;
 
-fn block_h(u: f32) -> f32 {
-    BLOCK_H.max(2.0 * crate::ui::touch_min() / u.max(1e-3))
+fn block_h(u: f32, compact: bool) -> f32 {
+    BLOCK_H.max(if compact { 1.0 } else { 2.0 } * crate::ui::touch_min() / u.max(1e-3))
 }
 
 /// How fast a glide closes in on its target (the flick's constants are `ui::COAST_*`).
@@ -358,6 +358,13 @@ pub fn go_enabled(s: &Settings) -> bool {
 /// window first gets fewer presets and sliders per row, the type above the clef, the best score and GO under the
 /// metronome; only when even that does not fit does everything shrink (`start_unit`).
 pub struct Flow {
+    /// Tops of the title row and of the preset strip.
+    pub head_y: f32,
+    pub strip_y: f32,
+    /// Margin under GO.
+    pub bottom: f32,
+    /// Width of the metronome slider: narrower than a column when the best score and GO share its row.
+    pub metro_w: f32,
     /// Top of the "Game settings" header.
     pub hdr_y: f32,
     /// The type is above the clef, not beside it.
@@ -376,29 +383,42 @@ pub struct Flow {
     metro_open: f32,
 }
 
-/// `free_h` is the window's height in units: what the section does not need goes to the notes band.
-pub fn flow(cw: f32, free_h: f32, block_h: f32) -> Flow {
+/// `free_h` is the window's height in units: what the section does not need goes to the notes band. `compact` (a
+/// touch screen too short for the closed screen): the title higher, a smaller margin under GO, and the metronome,
+/// the best score and GO on one row from 650 units of content.
+pub fn flow(cw: f32, free_h: f32, block_h: f32, compact: bool) -> Flow {
     let cw = cw.max(0.0);
+    let (head_y, bottom) = if compact { (8.0, 16.0) } else { (24.0, 48.0) };
+    let strip_y = head_y + 76.0;
     // The carousel line, then the actions.
-    let hdr_y = 100.0 + (block_h + 8.0) * 2.0;
+    let hdr_y = strip_y + (block_h + 8.0) * 2.0;
     let stacked = cw < STACK_BELOW;
     let notes_y = hdr_y + 32.0 + if stacked { 264.0 } else { 88.0 };
     let band_y = notes_y + 22.0;
     let cols = (((cw + COL_GAP) / (SLIDER_MIN + COL_GAP)).floor() as usize).clamp(1, 4);
     let rows = 4_usize.div_ceil(cols) as f32;
-    let wide = cw >= 960.0;
+    let wide = cw >= 960.0 || compact && cw >= 650.0;
     // Under the band: a gap, the slider rows, then the metronome with GO beside it or under it, and the margin.
-    let tail = 8.0 + 90.0 * rows + if wide { 4.0 + 62.0 } else { 78.0 + 62.0 } + 48.0;
+    let tail = 8.0 + 90.0 * rows + if wide { 4.0 + 62.0 } else { 78.0 + 62.0 } + bottom;
     let min_h = band_y + BAND_MIN + tail;
     let band_h = (free_h - (min_h - BAND_MIN)).clamp(BAND_MIN, BAND_MAX);
     let slider_y = band_y + band_h + 8.0;
+    let colw = (cw - COL_GAP * (cols - 1) as f32) / cols as f32;
+    // What is left of the row, less GO (170), the gaps and the best score's label and value (about 240).
+    let metro_w = if wide { colw.min(cw - 170.0 - 24.0 - 16.0 - 240.0) } else { colw };
     Flow {
-        hdr_y, stacked, cols, colw: (cw - COL_GAP * (cols - 1) as f32) / cols as f32,
+        head_y, strip_y, bottom, metro_w,
+        hdr_y, stacked, cols, colw,
         notes_y, band_y, band_h, slider_y, wide, min_h, metro_open: slider_y + 90.0 * rows,
     }
 }
 
 impl Flow {
+    /// Height of the closed screen, in units.
+    pub fn closed_h(&self) -> f32 {
+        self.go_row(false).1 + 62.0 + self.bottom
+    }
+
     /// Tops of the metronome slider and of GO (with the best score): the closed section lifts both under its header.
     pub fn go_row(&self, open: bool) -> (f32, f32) {
         let metro = if open { self.metro_open } else { self.hdr_y + 44.0 };
@@ -417,7 +437,7 @@ fn start_unit_at(w: f32, h: f32, floor: f32) -> f32 {
     let mut u = (h / 720.0).min(w / START_MIN_W);
     // A smaller scale leaves more units of width: as many columns and no taller a screen, so this ends.
     for _ in 0..400 {
-        if u <= 0.0 || flow(content_w(w, u), 0.0, block_h(u)).min_h * u <= h + 0.5 {
+        if u <= 0.0 || flow(content_w(w, u), 0.0, block_h(u, false), false).min_h * u <= h + 0.5 {
             break;
         }
         u *= 0.98;
@@ -539,13 +559,15 @@ fn preset_hint(p: &Preset, tr: &Tr) -> String {
 const BLOCK_PAD: f32 = 12.0;
 
 /// A preset block's width: its text (name or hint, whichever look it has) and a little padding, never wider than `max`.
-fn preset_width(f: &Fonts, p: &Preset, tr: &Tr, u: f32, max: f32) -> f32 {
-    let text = text_width(&f.bold, &p.name, 16.0 * u).max(text_width(&f.regular, &preset_hint(p, tr), 12.0 * u)).max(text_width(&f.regular, tr.modified, 12.0 * u));
+fn preset_width(f: &Fonts, p: &Preset, tr: &Tr, u: f32, max: f32, hint: bool) -> f32 {
+    let name = text_width(&f.bold, &p.name, 16.0 * u);
+    let text = if hint { name.max(text_width(&f.regular, &preset_hint(p, tr), 12.0 * u)).max(text_width(&f.regular, tr.modified, 12.0 * u)) } else { name };
     (text + 2.0 * BLOCK_PAD * u).max(touch_min()).min(max)
 }
 
 /// A preset: name and hint ("21 notes · Stream" or "modified"), centred. True when clicked.
-fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u: f32, hint: bool) -> bool {
     let on = look == Look::Active;
     draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
     if look == Look::Modified {
@@ -554,11 +576,13 @@ fn preset_block(f: &Fonts, m: Mouse, r: Rect, p: &Preset, look: Look, tr: &Tr, u
     let (fg, dim) = if on { (BG, BG) } else { (TEXT, TEXT_DIM) };
     // Half the padding is enough to draw the text in: the block was measured to fit it, to the pixel.
     let room = r.w - BLOCK_PAD * u;
-    let hint = if look == Look::Modified { tr.modified.to_owned() } else { preset_hint(p, tr) };
     let name = fit(&f.bold, &p.name, 16.0 * u, room);
-    let hint = fit(&f.regular, &hint, 12.0 * u, room);
-    text(&f.bold, &name, r.x + (r.w - text_width(&f.bold, &name, 16.0 * u)) / 2.0, r.y + r.h * 0.34, 16.0 * u, fg);
-    text(&f.regular, &hint, r.x + (r.w - text_width(&f.regular, &hint, 12.0 * u)) / 2.0, r.y + r.h * 0.72, 12.0 * u, dim);
+    text(&f.bold, &name, r.x + (r.w - text_width(&f.bold, &name, 16.0 * u)) / 2.0, r.y + r.h * if hint { 0.34 } else { 0.5 }, 16.0 * u, fg);
+    if hint {
+        let hint = if look == Look::Modified { tr.modified.to_owned() } else { preset_hint(p, tr) };
+        let hint = fit(&f.regular, &hint, 12.0 * u, room);
+        text(&f.regular, &hint, r.x + (r.w - text_width(&f.regular, &hint, 12.0 * u)) / 2.0, r.y + r.h * 0.72, 12.0 * u, dim);
+    }
     m.clicked(r)
 }
 
@@ -581,7 +605,9 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let (w, h) = (screen_width(), screen_height());
     let presets = db.presets();
     let u = start_unit(w, h).max(1e-3);
-    let fl = flow(content_w(w, u), h / u, block_h(u));
+    // A touch screen too short for the closed screen gets the compact arrangement (no preset hints, one row of 48 dp).
+    let compact = crate::platform::touch() && flow(content_w(w, u), h / u, block_h(u, false), false).closed_h() > h / u + 0.5;
+    let fl = flow(content_w(w, u), h / u, block_h(u, compact), compact);
     // What holds the keyboard is decided once, before anything is drawn (see `key_action`).
     let open = match (&st.sound, &st.confirm, &st.editing, &st.drag) {
         (Some(_), _, _, _) | (_, Some(_), _, _) => Open::Dialog,
@@ -603,7 +629,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let cw = content_w(w, u) * u;
     // A touch screen scrolls what does not fit (a desktop window always fits it: `start_unit`). Under a dialog
     // the screen stays where it is; the camera shows the part of the screen the scroll has reached.
-    let content_h = if st.open { fl.min_h } else { fl.go_row(false).1 + 62.0 + 48.0 };
+    let content_h = if st.open { fl.min_h } else { fl.closed_h() };
     let max_scroll = Some((content_h * u - h).max(0.0)).filter(|&s| s > 1.0).unwrap_or(0.0);
     let owned = open != Open::Dialog && st.drag.is_none() && st.scroll.update(Mouse::raw(), max_scroll, 8.0 * crate::platform::density(), get_frame_time());
     // What fits is spread over the height: the title row stays on top, GO and the best score at the bottom, and
@@ -627,7 +653,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let row = |y: f32, rh: f32| Rect::new(x0, y * u, cw, rh * u);
     let mut next = None;
 
-    let head = row(24.0, 48.0);
+    let head = row(fl.head_y, 48.0);
     text(&f.bold, "ReadyBoy", head.x, head.y + head.h / 2.0, 36.0 * u, TEXT);
     let mut right = head.right();
     for (label, stats) in [(tr.settings, false), (tr.stats, true)] {
@@ -648,14 +674,14 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     let label = |x: f32, y: f32, s: &str| text(&f.regular, &s.to_uppercase(), x, (y + 11.0) * u, 14.0 * u, TEXT_DIM);
 
     let m = place(scrolled - spare / 2.0);
-    label(x0, 80.0, tr.presets);
+    label(x0, fl.strip_y - 20.0, tr.presets);
     // One line of presets that scrolls smoothly (drag, wheel, floating arrows), and under it the actions on the selected preset.
-    let (gap, bh) = (10.0 * u, block_h(u));
-    let strip = Rect::new(x0, 100.0 * u, cw, bh * u);
+    let (gap, bh) = (10.0 * u, block_h(u, compact));
+    let strip = Rect::new(x0, fl.strip_y * u, cw, bh * u);
     // Each block is as wide as its text; `blocks` are their (left, right) in the list's own pixels.
     let blocks: Vec<(f32, f32)> = presets.iter().scan(0.0, |left, p| {
         let l = *left;
-        *left += preset_width(f, p, tr, u, cw) + gap;
+        *left += preset_width(f, p, tr, u, cw, !compact) + gap;
         Some((l, *left - gap))
     }).collect();
     let max = carousel_max(&blocks, cw);
@@ -695,7 +721,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
             st.edit(Some(p.id), p.name.clone());
         }
         let look = if current == Some(p.id) { Look::Active } else if st.selected == Some(p.id) { Look::Modified } else { Look::Plain };
-        if preset_block(f, bm, r, p, look, tr, u) {
+        if preset_block(f, bm, r, p, look, tr, u, !compact) {
             st.settings = p.settings;
             st.selected = Some(p.id);
             if !crate::platform::touch() && is_double_click(st.last_click, p.id, now) {
@@ -715,7 +741,7 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
         }
     }
     // The actions: "+", "Rename", "set" and "×" (the last three act on the selected preset), or the name field over them.
-    let bar = Rect::new(x0, (100.0 + bh + 8.0) * u, cw, bh * u);
+    let bar = Rect::new(x0, (fl.strip_y + bh + 8.0) * u, cw, bh * u);
     let chosen = presets.iter().find(|p| Some(p.id) == st.selected);
     if st.editing.is_some() {
         field = Some(bar);
@@ -878,17 +904,21 @@ pub fn start_screen(f: &Fonts, tr: &Tr, db: &Db, st: &mut Start, voice: Option<&
     // The metronome belongs to neither game type: it sits on the GO row, which rises under the header when closed.
     let (metro_y, go_y) = fl.go_row(st.open);
     let m = place(scrolled - spare);
-    slider(f, m, Rect::new(x0, metro_y * u, fl.colw * u, 70.0 * u), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
+    slider(f, m, Rect::new(x0, metro_y * u, fl.metro_w * u, 70.0 * u), tr.metronome_label, &tempo_label(tr, st.metronome), (tr.off, "200 BPM"), TEMPOS.len() + 1, &mut st.metronome, u);
     let go = Rect::new(x0 + cw - 170.0 * u, go_y * u, 170.0 * u, 62.0 * u);
     let playable = go_enabled(&st.settings);
     let value = if playable { best_label(st.best(db, current)) } else { String::new() };
     let (cy, vw) = (go.y + go.h / 2.0, text_width(&f.bold, &value, 30.0 * u));
     let vx = go.x - 24.0 * u - vw;
     let label_w = text_width(&f.regular, tr.best_for_settings, 18.0 * u);
+    // The best score starts where the row's metronome ends.
+    let left = if fl.wide { x0 + (fl.metro_w + 16.0) * u } else { x0 };
     if !playable {
         // No tune fits the range: GO waits for a wider one.
-        text_right(&f.regular, tr.no_melody, go.x - 24.0 * u, cy, 18.0 * u, ACCENT);
-    } else if vx - 14.0 * u - label_w >= x0 {
+        let room = go.x - 24.0 * u - left;
+        let fs = if text_width(&f.regular, tr.no_melody, 18.0 * u) > room { 14.0 * u } else { 18.0 * u };
+        text_right(&f.regular, tr.no_melody, go.x - 24.0 * u, cy, fs, ACCENT);
+    } else if vx - 14.0 * u - label_w >= left {
         text(&f.bold, &value, vx, cy, 30.0 * u, TEXT);
         text_right(&f.regular, tr.best_for_settings, vx - 14.0 * u, cy, 18.0 * u, TEXT_DIM);
     } else {
@@ -1155,22 +1185,22 @@ mod tests {
     #[test]
     fn the_mock_up_width_gives_the_mock_up_layout() {
         for (n, hdr_y, band_h) in [(9, 208.0, 158.0), (3, 208.0, 158.0), (16, 208.0, 158.0)] {
-            let fl = flow(1232.0, 720.0, BLOCK_H);
+            let fl = flow(1232.0, 720.0, BLOCK_H, false);
             assert_eq!((fl.cols, fl.wide, fl.stacked), (4, true, false), "{n} presets");
             assert_eq!((fl.hdr_y, fl.band_h, fl.slider_y), (hdr_y, band_h, hdr_y + 142.0 + band_h + 8.0), "{n} presets");
             assert_eq!(fl.go_row(true), (fl.slider_y + 90.0, fl.slider_y + 94.0));
             // The presets are one line and the actions another: the closed section's GO row sits under its header.
             assert_eq!(fl.go_row(false).1, fl.hdr_y + 48.0);
         }
-        assert_eq!(flow(1232.0, 720.0, BLOCK_H).go_row(true), (606.0, 610.0));
-        assert_eq!(flow(1232.0, 720.0, BLOCK_H).min_h, 720.0);
+        assert_eq!(flow(1232.0, 720.0, BLOCK_H, false).go_row(true), (606.0, 610.0));
+        assert_eq!(flow(1232.0, 720.0, BLOCK_H, false).min_h, 720.0);
     }
 
     #[test]
     fn the_note_source_gets_its_own_row_when_stacked() {
-        let (wide, narrow) = (flow(1232.0, 720.0, BLOCK_H), flow(560.0, 2000.0, BLOCK_H));
+        let (wide, narrow) = (flow(1232.0, 720.0, BLOCK_H, false), flow(560.0, 2000.0, BLOCK_H, false));
         assert_eq!((wide.notes_y - wide.hdr_y, narrow.notes_y - narrow.hdr_y), (32.0 + 88.0, 32.0 + 264.0));
-        assert!(flow(STACK_BELOW - 1.0, 0.0, BLOCK_H).stacked && !flow(STACK_BELOW, 0.0, BLOCK_H).stacked);
+        assert!(flow(STACK_BELOW - 1.0, 0.0, BLOCK_H, false).stacked && !flow(STACK_BELOW, 0.0, BLOCK_H, false).stacked);
     }
 
     #[test]
@@ -1195,35 +1225,35 @@ mod tests {
 
     #[test]
     fn the_note_values_cell_adds_a_row_when_there_are_fewer_than_four_columns() {
-        let fl = flow(1000.0, 0.0, BLOCK_H);
+        let fl = flow(1000.0, 0.0, BLOCK_H, false);
         assert_eq!(fl.cols, 3);
         assert_eq!(fl.go_row(true).0, fl.slider_y + 180.0);
-        assert_eq!(flow(560.0, 2000.0, BLOCK_H).go_row(true).0, flow(560.0, 2000.0, BLOCK_H).slider_y + 360.0);
+        assert_eq!(flow(560.0, 2000.0, BLOCK_H, false).go_row(true).0, flow(560.0, 2000.0, BLOCK_H, false).slider_y + 360.0);
     }
 
     #[test]
     fn a_narrower_content_rearranges_before_anything_shrinks() {
         // Half screen at the height's scale (1.18): 760 units of content.
-        let fl = flow(760.0 - 0.0, 1080.0 / 1.18, BLOCK_H);
+        let fl = flow(760.0 - 0.0, 1080.0 / 1.18, BLOCK_H, false);
         assert_eq!((fl.cols, fl.wide, fl.stacked), (2, false, false));
         // Narrower: the type goes above the clef, one slider per row.
-        let fl = flow(560.0, 2000.0, BLOCK_H);
+        let fl = flow(560.0, 2000.0, BLOCK_H, false);
         assert_eq!((fl.cols, fl.stacked), (1, true));
         assert_eq!(fl.go_row(true).1, fl.go_row(true).0 + 78.0);
         // The notes band takes what the rest leaves, within its bounds.
-        assert_eq!(flow(1232.0, 10_000.0, BLOCK_H).band_h, BAND_MAX);
-        assert_eq!(flow(1232.0, 0.0, BLOCK_H).band_h, BAND_MIN);
+        assert_eq!(flow(1232.0, 10_000.0, BLOCK_H, false).band_h, BAND_MAX);
+        assert_eq!(flow(1232.0, 0.0, BLOCK_H, false).band_h, BAND_MIN);
         // More width never needs more height.
-        let heights: Vec<f32> = (470..=1232).step_by(4).map(|cw| flow(cw as f32, 0.0, BLOCK_H).min_h).collect();
+        let heights: Vec<f32> = (470..=1232).step_by(4).map(|cw| flow(cw as f32, 0.0, BLOCK_H, false).min_h).collect();
         assert!(heights.windows(2).all(|p| p[1] <= p[0]));
     }
 
     #[test]
     fn the_presets_are_always_one_line() {
-        let hdr = flow(1232.0, 720.0, BLOCK_H).hdr_y;
+        let hdr = flow(1232.0, 720.0, BLOCK_H, false).hdr_y;
         assert_eq!(hdr, 100.0 + 2.0 * (BLOCK_H + 8.0));
         for cw in [1232.0, 760.0, 455.0, 312.0, 100.0] {
-            let fl = flow(cw, 2000.0, BLOCK_H);
+            let fl = flow(cw, 2000.0, BLOCK_H, false);
             assert!(fl.hdr_y == hdr, "{cw}");
         }
     }
@@ -1236,7 +1266,7 @@ mod tests {
         // A half screen (tall and narrow) rearranges instead of scaling by 960/1280 = 0.75.
         let u = start_unit(960.0, 1080.0);
         assert!(u > 1.1 && u < 1.5, "{u}");
-        let fl = flow(content_w(960.0, u), 1080.0 / u, BLOCK_H);
+        let fl = flow(content_w(960.0, u), 1080.0 / u, BLOCK_H, false);
         assert_eq!((fl.cols, fl.wide), (2, false));
     }
 
@@ -1246,13 +1276,28 @@ mod tests {
             for presets in [0, 1, 7, 8, 9, 15, 16] {
                 let u = start_unit(w, h);
                 assert!(u.is_finite() && u > 0.0, "{w}x{h} {presets}: {u}");
-                let fl = flow(content_w(w, u), h / u, BLOCK_H);
+                let fl = flow(content_w(w, u), h / u, BLOCK_H, false);
                 assert!(fl.min_h * u <= h + 0.5, "{w}x{h} {presets}: {} * {u}", fl.min_h);
                 // The sliders and the buttons stay inside the width.
                 assert!(fl.colw > 0.0 && fl.band_h >= BAND_MIN);
             }
         }
         assert_eq!(start_unit(0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_landscape_phone_fits_closed() {
+        // About 750 x 350 dp: the normal closed screen is 540 units tall, the compact one fits.
+        let (normal, compact) = (flow(702.0, 350.0, 96.0, false), flow(702.0, 350.0, 48.0, true));
+        assert!(normal.closed_h() > 350.0, "{}", normal.closed_h());
+        assert!(compact.closed_h() <= 350.0 && compact.wide && compact.metro_w >= 200.0, "{}", compact.closed_h());
+        // The best score and GO fit beside the metronome.
+        assert!(compact.metro_w + 16.0 + 240.0 + 24.0 + 170.0 <= 702.0);
+        // Wide windows keep a column's width for the metronome.
+        for cw in (960..=1232).step_by(8) {
+            let fl = flow(cw as f32, 720.0, BLOCK_H, false);
+            assert_eq!(fl.metro_w, fl.colw, "{cw}");
+        }
     }
 
     #[test]
