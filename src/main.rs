@@ -524,7 +524,7 @@ fn progress_tab(a: &Assets, tr: &Tr, p: &mut Progress, area: Rect, m: Mouse) {
     let c = controls_layout(area, u);
     let name = p.preset().map_or(tr.no_preset.to_string(), |x| x.name.clone());
     if dropdown_button(f, m, c.menu, &name, u) && !p.presets.is_empty() {
-        p.menu = true;
+        (p.menu, p.menu_scroll) = (true, Default::default());
     }
     let names: Vec<(&str, &str)> = tr.periods.iter().map(|n| ("", *n)).collect();
     let mut period = p.period;
@@ -584,7 +584,7 @@ fn progress_list(a: &Assets, p: &mut Progress, area: Rect) {
     let names: Vec<&str> = p.presets.iter().map(|x| x.name.as_str()).collect();
     let bounds = Rect::new(0.0, 0.0, screen_width(), screen_height());
     let button = controls_layout(area, u).menu;
-    match dropdown_list(&a.fonts, Mouse::now(), button, &names, p.selected, bounds, platform::escape_pressed(), u) {
+    match dropdown_list(&a.fonts, Mouse::now(), button, &names, p.selected, &mut p.menu_scroll, bounds, platform::escape_pressed(), u) {
         Some(Choice::Pick(i)) => (p.selected, p.menu) = (i, false),
         Some(Choice::Close) => p.menu = false,
         None => {}

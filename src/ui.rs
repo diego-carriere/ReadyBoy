@@ -527,16 +527,55 @@ pub fn segmented(f: &Fonts, m: Mouse, r: Rect, items: &[(&str, &str)], selected:
 pub const SERIES_MEAN: Color = rgb(0x5b, 0xa4, 0xf0);
 pub const SERIES_TIME: Color = rgb(0x4f, 0xc3, 0xa1);
 
-/// Where the rows of a drop-down list go: under `button`, `button.w` wide, in one column; when the column would
-/// pass `bounds.bottom()`, in several side by side, shifted left to stay inside `bounds`.
-pub fn dropdown_rects(button: Rect, n: usize, row_h: f32, bounds: Rect) -> Vec<Rect> {
+/// Most rows a drop-down list shows at once; the others scroll.
+pub const DROPDOWN_ROWS: usize = 8;
+/// How fast the list's scroll closes in on its target (per second), and how see-through its rows are.
+const LIST_GLIDE: f32 = 16.0;
+const LIST_ALPHA: f32 = 0.92;
+
+/// The frame of a drop-down list: under `button`, `button.w` wide, showing `DROPDOWN_ROWS` rows at most and fewer
+/// when `bounds` has no room for them.
+pub fn dropdown_view(button: Rect, n: usize, row_h: f32, bounds: Rect) -> Rect {
     let room = ((bounds.bottom() - button.bottom()) / row_h).floor().max(1.0) as usize;
-    let rows = room.min(n).max(1);
-    let cols = n.div_ceil(rows).max(1);
-    // Columns as wide as the button, or narrower when that many would not fit the bounds.
-    let w = button.w.min(bounds.w / cols as f32);
-    let x0 = button.x.min(bounds.right() - cols as f32 * w).max(bounds.x);
-    (0..n).map(|i| Rect::new(x0 + (i / rows) as f32 * w, button.bottom() + (i % rows) as f32 * row_h, w, row_h)).collect()
+    Rect::new(button.x, button.bottom(), button.w, room.min(n).clamp(1, DROPDOWN_ROWS) as f32 * row_h)
+}
+
+/// Where a drop-down list is scrolled. The wheel moves a target that the offset glides to; on a touch screen a
+/// drag follows the finger and a flick coasts.
+#[derive(Default)]
+pub struct ListScroll {
+    offset: f32,
+    target: f32,
+    drag: Scroll,
+    placed: bool,
+}
+
+impl ListScroll {
+    /// Moves by one frame. `view` is the list's frame, `row_h` its rows' height, `selected` the row to bring into
+    /// view when the list has just opened. Returns the touch drag's ownership of the mouse.
+    fn update(&mut self, view: Rect, n: usize, row_h: f32, selected: usize, wheel: f32, dt: f32) -> bool {
+        let max = (n as f32 * row_h - view.h).max(0.0);
+        if !self.placed {
+            self.placed = true;
+            self.offset = ((selected as f32 + 0.5) * row_h - view.h / 2.0).clamp(0.0, max);
+            self.target = self.offset;
+        }
+        self.target = (self.target - wheel * 2.0 * row_h).clamp(0.0, max);
+        if !platform::touch() {
+            self.offset += (self.target - self.offset) * (1.0 - (-LIST_GLIDE * dt).exp());
+            if (self.target - self.offset).abs() < 0.5 {
+                self.offset = self.target;
+            }
+            return false;
+        }
+        let m = Mouse::raw();
+        self.drag.offset = self.offset;
+        let inside = view.contains(m.pos) || self.drag.dragging();
+        let owned = self.drag.update(if inside { m } else { Mouse::NONE }, max, 8.0 * platform::density(), dt);
+        self.offset = self.drag.offset;
+        self.target = self.offset;
+        owned
+    }
 }
 
 /// A button showing the chosen item and a small down arrow; true when clicked.
@@ -554,21 +593,30 @@ pub enum Choice {
 
 /// The open list of a drop-down: a click on an item picks it; Escape or a click anywhere else (the button
 /// included) closes it. Call it only when the list was open at the start of the frame, so the click that opened
-/// it does not close it.
+/// it does not close it. `scroll` starts as `ListScroll::default()` each time the list opens.
 #[allow(clippy::too_many_arguments)]
-pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected: usize, bounds: Rect, escape: bool, u: f32) -> Option<Choice> {
-    let rects = dropdown_rects(button, items.len(), (36.0 * u).max(touch_min()), bounds);
+pub fn dropdown_list(f: &Fonts, m: Mouse, button: Rect, items: &[&str], selected: usize, scroll: &mut ListScroll, bounds: Rect, escape: bool, u: f32) -> Option<Choice> {
+    let row_h = (36.0 * u).max(touch_min());
+    let view = dropdown_view(button, items.len(), row_h, bounds);
+    let wheel = if view.contains(m.pos) { mouse_wheel().1 } else { 0.0 };
+    let m = if scroll.update(view, items.len(), row_h, selected, wheel, get_frame_time()) { Mouse::NONE } else { m };
     let mut result = None;
-    for (i, (r, label)) in rects.iter().zip(items).enumerate() {
+    let a = |c: Color| Color { a: LIST_ALPHA, ..c };
+    for (i, label) in items.iter().enumerate() {
+        // A row cut by the frame is drawn cut; its text only when more than half of it shows.
+        let full = Rect::new(view.x, view.y + i as f32 * row_h - scroll.offset, view.w, row_h);
+        let Some(r) = full.intersect(view).filter(|r| r.h > 0.5) else { continue };
         let on = i == selected;
-        draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON });
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, BG);
-        centered(&f.bold, label, *r, 16.0 * u, if on { BG } else { TEXT });
-        if m.clicked(*r) {
+        draw_rectangle(r.x, r.y, r.w, r.h, a(if on { ACCENT } else if r.contains(m.pos) { BUTTON_DOWN } else { BUTTON }));
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, a(BG));
+        if r.h > row_h / 2.0 {
+            centered(&f.bold, label, full, 16.0 * u, if on { BG } else { TEXT });
+        }
+        if m.clicked(r) {
             result = Some(Choice::Pick(i));
         }
     }
-    if result.is_none() && (escape || (m.released && !rects.iter().any(|r| r.contains(m.pos)))) {
+    if result.is_none() && (escape || (m.released && !view.contains(m.pos))) {
         result = Some(Choice::Close);
     }
     result
@@ -682,26 +730,16 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_lists_stay_inside_their_bounds() {
+    fn dropdown_lists_are_capped_and_stay_inside_their_bounds() {
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         let button = Rect::new(24.0, 100.0, 200.0, 40.0);
-        let one = dropdown_rects(button, 9, 36.0, bounds);
-        assert_eq!(one.len(), 9);
-        assert!(one.iter().all(|r| r.x == button.x && r.y >= button.bottom() && r.bottom() <= bounds.bottom()));
-        let tall = Rect::new(0.0, 0.0, 800.0, 340.0);
-        let many = dropdown_rects(button, 16, 36.0, tall);
-        assert_eq!(many.len(), 16);
-        assert!(many.iter().any(|r| r.x > button.x));
-        for (i, a) in many.iter().enumerate() {
-            assert!(a.x >= tall.x && a.right() <= tall.right() && a.bottom() <= tall.bottom());
-            assert!(many[i + 1..].iter().all(|b| a.intersect(*b).is_none_or(|o| o.w * o.h < 0.01)));
-        }
-        // A full-width button on a narrow screen: the columns shrink to fit instead of running off the side.
-        let narrow = Rect::new(0.0, 0.0, 300.0, 400.0);
-        let cols = dropdown_rects(Rect::new(0.0, 0.0, 300.0, 40.0), 16, 48.0, narrow);
-        assert!(cols.iter().all(|r| r.x >= 0.0 && r.right() <= 300.0 + 0.01 && r.bottom() <= 400.0 + 0.01) && cols.iter().any(|r| r.x > 0.0));
-        let edge = dropdown_rects(Rect::new(700.0, 0.0, 200.0, 40.0), 20, 36.0, Rect::new(0.0, 0.0, 800.0, 300.0));
-        assert!(edge.iter().all(|r| r.right() <= 800.0 + 0.01));
+        assert_eq!(dropdown_view(button, 3, 36.0, bounds).h, 3.0 * 36.0);
+        let many = dropdown_view(button, 16, 36.0, bounds);
+        assert_eq!((many.x, many.y, many.w, many.h), (24.0, 140.0, 200.0, DROPDOWN_ROWS as f32 * 36.0));
+        // A short window: only the rows that fit, and at least one.
+        let tall = Rect::new(0.0, 0.0, 800.0, 220.0);
+        assert_eq!(dropdown_view(button, 16, 36.0, tall).h, 2.0 * 36.0);
+        assert_eq!(dropdown_view(button, 16, 36.0, Rect::new(0.0, 0.0, 800.0, 100.0)).h, 36.0);
     }
 
     #[test]
