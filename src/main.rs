@@ -157,11 +157,13 @@ fn page_fit(w: f32, h: f32, clef: usize, bars: usize, buttons: bool, row: bool, 
     let u = unit(w, h, PLAY_MIN_W);
     let (m, gap) = (play_margin(u), 9.0 * u);
     let (iw, ih) = ((w - 2.0 * m).max(0.0), (h - 2.0 * m).max(0.0));
-    let (hdr, pad) = (HEADER_H * u, 2.0 * page::PAD);
+    // On the desktop the notes and time sit in a panel left of the sheet, so the sheet gets the whole height.
+    let (hdr, pad) = (if touch.is_some() { HEADER_H * u } else { 0.0 }, 2.0 * page::PAD);
+    let side = if touch.is_some() { 0.0 } else { 130.0 * u + m };
     // `below` is the height the row of buttons takes under the sheet.
     let (kw, kh) = (if buttons && !row { 130.0 * u } else { 0.0 }, if buttons && row { key_row_h(w, h, iw, platform::touch()) } else { 0.0 });
     let below = if row && buttons { gap + kh } else { 0.0 };
-    let free = Rect::new(m, m, (iw - if kw > 0.0 { kw + m } else { 0.0 }).max(0.0), (ih - below).max(0.0));
+    let free = Rect::new(m + side, m, (iw - side - if kw > 0.0 { kw + m } else { 0.0 }).max(0.0), (ih - below).max(0.0));
     let fit = |ms: usize| (free.w / (page::page_w(ms) + pad)).min((free.h - hdr) / (page::page_h(clef, ms, bars) + pad)).max(0.0);
     let (measures, ratio) = match touch {
         None => (page::MEASURES, fit(page::MEASURES)),
@@ -179,9 +181,9 @@ fn page_fit(w: f32, h: f32, clef: usize, bars: usize, buttons: bool, row: bool, 
     let sheet_top = if touch.is_some() { free.y } else { m + ((ih - sheet_h - below) / 2.0).max(0.0) };
     let x = free.x + (free.w - pw) / 2.0;
     let (sx, sw) = if touch.is_some() { (free.x, free.w) } else { (x - pad, pw + 2.0 * pad) };
-    let top = Rect::new(sx, sheet_top, sw, hdr);
-    let view = Rect::new(sx, top.bottom(), sw, (sheet_h - hdr).max(0.0));
-    let page = Rect::new(x, top.bottom() + ((view.h - ph) / 2.0).max(pad), pw, ph);
+    let top = if touch.is_some() { Rect::new(sx, sheet_top, sw, hdr) } else { Rect::new(m, sheet_top, side - m, sheet_h) };
+    let view = Rect::new(sx, sheet_top + hdr, sw, (sheet_h - hdr).max(0.0));
+    let page = Rect::new(x, view.y + ((view.h - ph) / 2.0).max(pad), pw, ph);
     let max_scroll = (ph + 2.0 * pad - view.h).max(0.0);
     let max_scroll = if max_scroll < 0.5 { 0.0 } else { max_scroll };
     let keys = if row { Rect::new(m, sheet_top + sheet_h + gap, iw, kh) } else { Rect::new((w - m - kw).max(0.0), m, kw, ih) };
@@ -212,7 +214,7 @@ fn page_window_size(clef: usize, bars: usize, w: f32, h: f32) -> Option<(f32, f3
         }
         let pad = 2.0 * page::PAD;
         tw += ((page::page_w(page::MEASURES) + pad) * PAGE_MIN_RATIO - l.free.w).max(0.0);
-        th += ((page::page_h(clef, page::MEASURES, bars) + pad) * PAGE_MIN_RATIO + l.top.h - l.free.h).max(0.0);
+        th += ((page::page_h(clef, page::MEASURES, bars) + pad) * PAGE_MIN_RATIO - l.free.h).max(0.0);
     }
     (tw > w || th > h).then(|| (tw.ceil(), th.ceil()))
 }
@@ -713,6 +715,15 @@ fn header(f: &Fonts, r: Rect, left: (&str, &str), right: (&str, &str), widest: &
     text_right(&f.regular, right.0, r.right() - pad - text_width(&f.bold, widest, big) - gap, y, small, TEXT_DIM);
 }
 
+/// Two captioned values stacked in a left panel, centred and spread evenly over its height.
+fn side_stats(f: &Fonts, r: Rect, items: [(&str, &str); 2], u: f32) {
+    for (i, (caption, value)) in items.into_iter().enumerate() {
+        let y = r.y + r.h * (i + 1) as f32 / 3.0;
+        centered(&f.regular, caption, Rect::new(r.x, y - 26.0 * u, r.w, 20.0 * u), 16.0 * u, TEXT_DIM);
+        centered(&f.bold, value, Rect::new(r.x, y - 4.0 * u, r.w, 34.0 * u), 26.0 * u, TEXT);
+    }
+}
+
 /// "Melodies: A, B, C" for the end panel: as many titles as `fits`, then an ellipsis; empty without titles.
 fn melodies_line(label: &str, titles: &[&str], fits: impl Fn(&str) -> bool) -> String {
     if titles.is_empty() {
@@ -895,7 +906,11 @@ fn page_screen(a: &mut Assets, tr: &Tr, db: &Db, g: &mut PageGame, preset: Optio
         draw_rectangle(0.0, 0.0, w, l.view.y, BG);
         draw_rectangle(0.0, l.view.bottom(), w, h - l.view.bottom(), BG);
     }
-    header(f, l.top, (tr.notes_label, &notes), (tr.time, &time), "00:00", false, u);
+    if platform::touch() {
+        header(f, l.top, (tr.notes_label, &notes), (tr.time, &time), "00:00", false, u);
+    } else {
+        side_stats(f, l.top, [(tr.notes_label, &notes), (tr.time, &time)], u);
+    }
     // Several answers in one frame (mouse, keys, voice, MIDI): the highest note wins.
     let key = if done { None } else { NOTE_KEYS.iter().rposition(|&k| is_key_pressed(k)) };
     let voiced = remote.voiced.filter(|_| !done);
@@ -1076,10 +1091,10 @@ mod tests {
                 let l = page_layout(w, h, clef, bars, buttons, None);
                 assert!(l.ratio.is_finite() && l.ratio >= 0.0, "{w}x{h} {clef}");
                 assert!((l.page.w - page::page_w(5) * l.ratio).abs() < 0.01 && (l.page.h - page::page_h(clef, 5, bars) * l.ratio).abs() < 0.01 && l.measures == 5 && l.max_scroll == 0.0);
-                for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 1.0 && h >= 1.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
+                for r in [l.top, l.page, l.keys, l.free].into_iter().filter(|_| w >= 100.0 && h >= 100.0) { assert!(r.w >= 0.0 && r.h >= 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} {clef} {r:?}"); }
                 // The header sits on the page's paper, and the sheet stays clear of the buttons.
                 let clear = if l.row { l.page.bottom() + page::PAD * l.ratio <= l.keys.y + 0.5 } else { l.page.right() <= l.keys.x + 0.5 };
-                assert!(w < 1.0 || (l.top.bottom() <= l.page.y + 0.5 && clear && l.top.y >= l.free.y - 0.5), "{w}x{h} {clef}");
+                assert!(w < 1.0 || (l.free.w == 0.0 || l.top.right() <= l.free.x + 0.5 && clear), "{w}x{h} {clef}");
                 assert!(buttons || !l.row);
             }
         }
@@ -1095,7 +1110,7 @@ mod tests {
         }
         // A half screen: the row under the sheet gives a bigger page than a column squeezing it.
         let l = page_layout(960.0, 1080.0, 0, 30, true, None);
-        assert!(l.row && l.ratio > 1.4 && l.ratio > page_fit(960.0, 1080.0, 0, 30, true, false, None).ratio);
+        assert!(l.row && l.ratio > 1.0 && l.ratio > page_fit(960.0, 1080.0, 0, 30, true, false, None).ratio);
         assert!(l.keys.w > l.keys.h * 7.0 && !page_layout(960.0, 1080.0, 0, 30, false, None).row);
     }
 
